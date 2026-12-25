@@ -1,0 +1,153 @@
+#pragma once
+#include "icons.h"
+struct Win { wstring aumid, exe; ULONGLONG born = 0; bool sure = false; };
+struct App {
+    wstring aumid, exe, name, key; Com<IShellItem> pin; bool pinned = false; vector<HWND> wins; bool flash = false;
+    Sprite src; Levels lv; int uid = 0;
+};
+struct IconDone { std::shared_ptr<App> a; Sprite src; wstring name; };
+struct Apps {
+    vector<std::shared_ptr<App>> list; std::map<HWND, Win> cache; int nextId = 1; int iconPx = 28, srcPx = 0; float zoom = 1.8f; int need() const { return std::clamp((int)std::ceil(iconPx * zoom), 48, 256); } HWND mine = 0;
+
+    static wstring aumidOfWindow(HWND h) {
+        static auto f = (HRESULT(WINAPI*)(HWND, REFIID, void**))(void*)GetProcAddress(GetModuleHandleW(L"shell32"), "SHGetPropertyStoreForWindow");
+        Com<IPropertyStore> s; wstring r; if (!f || FAILED(f(h, IID_PPV_ARGS(&s))) || !s.p) return r;
+        PROPVARIANT v; PropVariantInit(&v); if (SUCCEEDED(s->GetValue(PK_AUMID, &v)) && v.vt == VT_LPWSTR && v.pwszVal) r = v.pwszVal; PropVariantClear(&v); return r;
+    }
+    static wstring aumidOfProcess(DWORD pid) {
+        static auto f = (LONG(WINAPI*)(HANDLE, UINT32*, PWSTR))(void*)GetProcAddress(GetModuleHandleW(L"kernel32"), "GetApplicationUserModelId");
+        wstring r; HANDLE p = f ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : 0;
+        if (p) { wchar_t b[256]; UINT32 n = 256; if (!f(p, &n, b)) r = b; CloseHandle(p); } return r;
+    }
+    static wstring fileDesc(const wstring& exe) {
+        DWORD z, n = GetFileVersionInfoSizeW(exe.c_str(), &z); if (n) {
+            vector<BYTE> b(n); struct { WORD l, c; }* t; UINT k;
+            if (GetFileVersionInfoW(exe.c_str(), 0, n, b.data()) && VerQueryValueW(b.data(), L"\\VarFileInfo\\Translation", (void**)&t, &k) && k >= 4) {
+                wchar_t q[80]; wsprintfW(q, L"\\StringFileInfo\\%04x%04x\\FileDescription", t->l, t->c); wchar_t* s;
+                if (VerQueryValueW(b.data(), q, (void**)&s, &k) && k > 1 && *s) return s;
+            }
+        }
+        return stem(exe);
+    }
+    static bool isTaskWindow(HWND h) {
+        if (!IsWindowVisible(h)) return false;
+        LONG ex = GetWindowLongW(h, GWL_EXSTYLE); if ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW)) return false;
+        if ((ex & WS_EX_NOACTIVATE) && !(ex & WS_EX_APPWINDOW)) return false;
+        if (GetWindow(h, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return false;
+        if (!GetWindowTextLengthW(h)) return false;
+        int cl = 0; DwmGetWindowAttribute(h, 14, &cl, sizeof cl); if (cl) return false;
+        wstring c = winClass(h); return c != L"Progman" && c != L"WorkerW" && c != L"Windows.UI.Core.CoreWindow";
+    }
+    const Win& info(HWND h) {
+        Win& w = cache[h]; ULONGLONG now = GetTickCount64(); if (w.sure) return w; if (!w.born) w.born = now;
+        DWORD pid = 0; GetWindowThreadProcessId(h, &pid); if (w.exe.empty()) w.exe = exeOf(pid);
+        w.aumid = aumidOfWindow(h); if (w.aumid.empty()) w.aumid = aumidOfProcess(pid);
+        w.sure = now - w.born > 5000; return w;           // alguns apps definem a identidade logo depois de abrir
+    }
+    static bool match(const App& a, const Win& w) {
+        if (!a.aumid.empty() && !w.aumid.empty()) {
+            const wstring &p = a.aumid, &q = w.aumid; if (!_wcsicmp(p.c_str(), q.c_str())) return true;
+            size_t n = std::min(p.size(), q.size()); const wstring& lg = p.size() > q.size() ? p : q;     // "Chrome" e "Chrome.UserData.Perfil" sao o mesmo app;
+            if (_wcsnicmp(p.c_str(), q.c_str(), n) || lg.size() == n || lg[n] != L'.' || lg.find(L"_crx_") != wstring::npos) return false;   // apps web instalados, nao
+        } else if (a.aumid.empty() != w.aumid.empty() && !a.pinned) return false;
+        return !a.exe.empty() && !_wcsicmp(a.exe.c_str(), w.exe.c_str());
+    }
+    void loadIcon(App& a, HWND h) {
+        Pix p; Com<IShellItem> it;
+        if (!a.aumid.empty() && SUCCEEDED(SHCreateItemFromParsingName((L"shell:AppsFolder\\" + a.aumid).c_str(), 0, IID_PPV_ARGS(&it)))) {
+            p = fromItem(it, 256); wchar_t* n = 0; if (a.name.empty() && SUCCEEDED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &n))) { a.name = n; CoTaskMemFree(n); }
+        }
+        if (!p.w && a.pin.p) p = fromItem(a.pin, 256);
+        if (!p.w && !a.exe.empty() && SUCCEEDED(SHCreateItemFromParsingName(a.exe.c_str(), 0, IID_PPV_ARGS(&it)))) p = fromItem(it, 256);
+        if (!p.w && !a.exe.empty()) { HICON ic = 0; UINT id; if (PrivateExtractIconsW(a.exe.c_str(), 0, 256, 256, &ic, &id, 1, 0) == 1 && ic) { p = fromIcon(ic); DestroyIcon(ic); } }
+        if (!p.w && h) { DWORD_PTR r = 0; SendMessageTimeoutW(h, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 80, &r); if (!r) r = GetClassLongPtrW(h, GCLP_HICON); p = fromIcon((HICON)r); }
+        if (!p.w) p = fromIcon(LoadIconW(0, IDI_APPLICATION));
+        if (p.w) { a.src = resample(p.px.data(), p.w, p.h, srcPx ? srcPx : need()); a.lv = iconLevels(a.src, iconPx, zoom); }
+        if (a.name.empty() && !a.exe.empty()) a.name = fileDesc(a.exe);
+    }
+    // Buscar o icone pode levar dezenas de milissegundos: vai para outra thread e o app entra na barra quando chega.
+    void loadLater(std::shared_ptr<App> a, HWND h) {
+        HWND to = mine; int px = iconPx, sp = srcPx ? srcPx : need(); std::thread([a, h, to, px, sp, id = a->aumid, ex = a->exe] {
+            CoInitializeEx(0, COINIT_APARTMENTTHREADED); auto* d = new IconDone{ a }; { App t; t.aumid = id; t.exe = ex; Apps l; l.iconPx = px; l.srcPx = sp; l.zoom = 1; l.loadIcon(t, h); d->src = std::move(t.src); d->name = t.name; } CoUninitialize(); if (!PostMessageW(to, WM_APP + 7, 0, (LPARAM)d)) delete d;
+        }).detach();
+    }
+    // ---- apps fixados no Windows ----
+    void addPin(IShellItem* it, vector<std::shared_ptr<App>>& out) {
+        auto a = std::make_shared<App>(); a->pinned = true; a->pin.p = it; it->AddRef(); wchar_t* s = 0; wstring path;
+        if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &s))) { path = s; CoTaskMemFree(s); s = 0; }
+        if (SUCCEEDED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &s))) { a->name = s; CoTaskMemFree(s); s = 0; if (ends(a->name, L".lnk") || ends(a->name, L".exe")) a->name.resize(a->name.size() - 4); }
+        Com<IShellItem2> i2; if (SUCCEEDED(it->QueryInterface(IID_PPV_ARGS(&i2))) && SUCCEEDED(i2->GetString(PK_AUMID, &s)) && s) { a->aumid = s; CoTaskMemFree(s); s = 0; }
+        if (ends(path, L".lnk")) {
+            Com<IShellLinkW> l; Com<IPersistFile> f; wchar_t t[1024] = L"";
+            if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, 0, CLSCTX_ALL, IID_PPV_ARGS(&l))) && SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&f))) && SUCCEEDED(f->Load(path.c_str(), STGM_READ))) {
+                if (SUCCEEDED(l->GetPath(t, 1024, 0, 0)) && *t) { wchar_t e[1024]; ExpandEnvironmentStringsW(t, e, 1024); a->exe = e; }
+                Com<IPropertyStore> ps; if (a->aumid.empty() && SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&ps)))) { PROPVARIANT v; PropVariantInit(&v); if (SUCCEEDED(ps->GetValue(PK_AUMID, &v)) && v.vt == VT_LPWSTR) a->aumid = v.pwszVal; PropVariantClear(&v); }
+            }
+        } else if (ends(path, L".exe")) a->exe = path;
+        else if (a->aumid.empty() && SUCCEEDED(it->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &s))) { if (wcschr(s, L'!')) a->aumid = s; CoTaskMemFree(s); }
+        if (a->exe.empty() && a->aumid.empty()) return;
+        for (auto& o : out) if ((!a->aumid.empty() && !_wcsicmp(o->aumid.c_str(), a->aumid.c_str())) || (a->aumid.empty() && o->aumid.empty() && !_wcsicmp(o->exe.c_str(), a->exe.c_str()))) return;
+        out.push_back(a);
+    }
+    vector<std::shared_ptr<App>> readPins() {
+        vector<std::shared_ptr<App>> out; DWORD n = 0; const wchar_t* K = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband";
+        if (!RegGetValueW(HKEY_CURRENT_USER, K, L"FavoritesResolve", RRF_RT_REG_BINARY, 0, 0, &n) && n) {
+            vector<BYTE> b(n); static const BYTE sig[20] = { 0x4C, 0, 0, 0, 1, 0x14, 2, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 };
+            if (!RegGetValueW(HKEY_CURRENT_USER, K, L"FavoritesResolve", RRF_RT_REG_BINARY, 0, b.data(), &n))
+                for (size_t i = 0; i + 76 < n; i++) if (!memcmp(&b[i], sig, 20)) {       // cada fixado e um atalho gravado em sequencia
+                    Com<IStream> st; st.p = SHCreateMemStream(&b[i], n - i); Com<IShellLinkW> l; Com<IPersistStream> ps; PIDLIST_ABSOLUTE id = 0; Com<IShellItem> it;
+                    if (st.p && SUCCEEDED(CoCreateInstance(CLSID_ShellLink, 0, CLSCTX_ALL, IID_PPV_ARGS(&l))) && SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&ps))) && SUCCEEDED(ps->Load(st)) && SUCCEEDED(l->GetIDList(&id)) && id) {
+                        if (SUCCEEDED(SHCreateItemFromIDList(id, IID_PPV_ARGS(&it)))) addPin(it, out); CoTaskMemFree(id);
+                    }
+                    i += 75;
+                }
+        }
+        if (out.empty()) {
+            wchar_t d[MAX_PATH]; ExpandEnvironmentStringsW(L"%APPDATA%\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\", d, MAX_PATH);
+            WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((wstring(d) + L"*.lnk").c_str(), &f);
+            if (h != INVALID_HANDLE_VALUE) { do { Com<IShellItem> it; if (SUCCEEDED(SHCreateItemFromParsingName((wstring(d) + f.cFileName).c_str(), 0, IID_PPV_ARGS(&it)))) addPin(it, out); } while (FindNextFileW(h, &f)); FindClose(h); }
+        }
+        return out;
+    }
+    void setPins() {
+        auto pins = readPins(); vector<std::shared_ptr<App>> n;
+        for (auto& p : pins) {
+            std::shared_ptr<App> keep; for (auto& o : list) if (o->pinned && o->aumid == p->aumid && o->exe == p->exe) keep = o;
+            if (!keep) { keep = p; keep->uid = nextId++; loadIcon(*keep, 0); } n.push_back(keep);
+        }
+        list = n; refresh();
+    }
+    void resize(int px, float z) { if (px == iconPx && z == zoom) return; iconPx = px; zoom = z; for (auto& a : list) a->lv = iconLevels(a->src, iconPx, zoom); }
+    void sharpen() { if (need() > srcPx) { srcPx = need(); reloadIcons(); } }      // so relê os icones quando ficam maiores do que a copia guardada
+    void reloadIcons() { for (auto& a : list) loadIcon(*a, a->wins.empty() ? 0 : a->wins[0]); }
+    bool refresh() {     // true se algo mudou
+        vector<HWND> all; EnumWindows([](HWND h, LPARAM l) -> BOOL { if (isTaskWindow(h)) ((vector<HWND>*)l)->push_back(h); return TRUE; }, (LPARAM)&all);
+        for (auto i = cache.begin(); i != cache.end();) i = IsWindow(i->first) ? std::next(i) : cache.erase(i);
+        bool ch = false; std::map<App*, vector<HWND>> now; vector<std::shared_ptr<App>> n = list;
+        for (HWND h : all) {
+            const Win& w = info(h); App* f = 0;
+            for (auto& a : n) if (std::find(a->wins.begin(), a->wins.end(), h) != a->wins.end() && match(*a, w)) f = a.get();
+            if (!f) for (auto& a : n) if (match(*a, w)) { f = a.get(); break; }
+            if (!f) { auto a = std::make_shared<App>(); a->aumid = w.aumid; a->exe = w.exe; a->uid = nextId++; a->name = winText(h); loadLater(a, h); n.push_back(a); f = a.get(); }
+            now[f].push_back(h);
+        }
+        vector<std::shared_ptr<App>> keep;
+        for (auto& a : n) {
+            auto& v = now[a.get()]; vector<HWND> ord; for (HWND h : a->wins) if (std::find(v.begin(), v.end(), h) != v.end()) ord.push_back(h);
+            for (HWND h : v) if (std::find(ord.begin(), ord.end(), h) == ord.end()) ord.push_back(h);
+            if (ord != a->wins) { a->wins = ord; ch = true; } if (a->pinned || !ord.empty()) keep.push_back(a);
+        }
+        if (keep.size() != list.size()) ch = true; list = keep; return ch;
+    }
+    static void show(HWND h) {
+        if (IsIconic(h)) ShowWindowAsync(h, SW_RESTORE); HWND p = GetLastActivePopup(h); SetForegroundWindow(p && IsWindowVisible(p) ? p : h);
+    }
+    static void launch(const App& a) {
+        wstring f; wchar_t* s = 0;
+        if (a.pin.p && SUCCEEDED(a.pin->GetDisplayName(SIGDN_FILESYSPATH, &s))) { f = s; CoTaskMemFree(s); }
+        if (f.empty() && !a.aumid.empty() && (a.pin.p || a.aumid.find(L'!') != wstring::npos || a.exe.empty())) f = L"shell:AppsFolder\\" + a.aumid;
+        if (f.empty()) f = a.exe; if (f.empty()) return;
+        AllowSetForegroundWindow(ASFW_ANY);
+        std::thread([f] { CoInitializeEx(0, COINIT_APARTMENTTHREADED); ShellExecuteW(0, 0, f.c_str(), 0, 0, SW_SHOWNORMAL); CoUninitialize(); }).detach();
+    }
+};

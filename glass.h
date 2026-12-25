@@ -1,0 +1,58 @@
+// Motor de vidro: refracao, desfoque, brilho de borda. Tudo em CPU, sem dependencias.
+#pragma once
+#include <cstdint>
+#include <vector>
+#include <cmath>
+#include <algorithm>
+
+struct Spring {
+    float x = 0, v = 0, t = 0, k = 300, c = 28;
+    void set(float a) { x = t = a; v = 0; }
+    bool step(float dt) {
+        if (std::fabs(t - x) < 0.0015f * (1 + std::fabs(t)) && std::fabs(v) < 0.02f * (1 + std::fabs(t))) { bool m = x != t; x = t; v = 0; return m; }
+        while (dt > 0) { float h = dt < 0.004f ? dt : 0.004f; v += (k * (t - x) - c * v) * h; x += v * h; dt -= h; }
+        return true;
+    }
+    bool busy() const { return x != t || v != 0; }
+};
+
+struct Style {
+    float blur = 3;        // desfoque em dip
+    float refr = 1;        // 0..2
+    float opac = 0.16f;    // tinta 0..1
+    bool  neutral = true;  // sem cor: clareia ou escurece conforme o fundo
+    float r = 1, g = 1, b = 1;
+    float rim = 1, shadow = 1;   // brilho da borda e sombra
+};
+
+struct Sprite {
+    int w = 0, h = 0;
+    std::vector<uint32_t> px;   // BGRA pre-multiplicado
+    bool mask = false;          // true: so o alfa importa, a cor vem do conteudo
+    bool lcd = false;           // texto: cobertura separada por canal (ClearType)
+    bool ok() const { return w > 0; }
+};
+
+struct Pill { float x, y, w, h, a, r; };   // lente do hover (px, centro, raio)
+struct Light { float x, y, a; };        // luz que segue o mouse
+
+struct Glass {
+    int W = 0, H = 0;               // janela em px
+    float sx = 0, sy = 0, sw = 0, sh = 0, sr = 0, sc = 1;  // forma
+    std::vector<uint32_t> raw, blr, base, out;
+    // mapas da lente em formato compacto: 9 bytes por pixel em vez de 24
+    std::vector<int16_t> dx, dy; std::vector<uint16_t> rim; std::vector<uint8_t> edge, cov, shd;
+    float lum = 0.5f; int y0 = 0;   // linhas acima de y0 ficam vazias (espaco para o icone crescer)
+
+    void shape(int w, int h, float x, float y, float ww, float hh, float r, float scale);
+    std::vector<std::pair<int, int>> reshape(float x, float ww);   // so muda a largura: devolve as colunas alteradas
+    void cols(int x0, int x1);
+    void blurRaw(float radiusPx);
+    void release();
+    void build(const Style& s, float dark, float extraRefr, int x0 = 0, int x1 = 1 << 30, bool rimOnly = false);  // dark: 0 = conteudo claro, 1 = conteudo escuro
+    void begin() { out = base; }
+    void light(const Light& l, float dark);
+    void pill(const Pill& p, float dark);
+    void sprite(const Sprite& s, float cx, float cy, float scale, float a, float dark);
+    void dot(float cx, float cy, float w, float h, float a, float dark, uint32_t rgb = 0, bool colored = false);
+};
