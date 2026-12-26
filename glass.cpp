@@ -70,32 +70,42 @@ void Glass::cols(int x0, int x1) {
 }
 
 static inline __m128i px4(uint32_t p) { return _mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)p)); }
-static inline uint32_t un4(__m128i v) { v = _mm_packus_epi32(v, v); return (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(v, v)); }
-// media movel na horizontal: os 4 canais de uma vez
-static void boxH(const uint32_t* s, uint32_t* d, int n, int r) {
-    const __m128 inv = _mm_set1_ps(1.f / (2 * r + 1)); __m128i sum = _mm_setzero_si128(); auto at = [&](int i) { return px4(s[i < 0 ? 0 : i >= n ? n - 1 : i]); };
-    for (int i = -r; i <= r; i++) sum = _mm_add_epi32(sum, at(i));
-    for (int i = 0; i < n; i++) { d[i] = un4(_mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(sum), inv))); sum = _mm_sub_epi32(_mm_add_epi32(sum, at(i + r + 1)), at(i - r)); }
+// Desfoque por media movel em inteiros de 16 bits: 8 valores por instrucao. "rows" linhas de uma vez, "p" passadas seguidas.
+static inline __m128i two(const uint32_t* a, const uint32_t* b, int i) { return _mm_cvtepu8_epi16(_mm_unpacklo_epi32(_mm_cvtsi32_si128((int)a[i]), _mm_cvtsi32_si128((int)b[i]))); }
+static void boxH2(const uint32_t* a, const uint32_t* b, uint32_t* oa, uint32_t* ob, int n, int r) {      // a e b ja vem com r + 1 pixels repetidos de cada lado
+    const __m128i inv = _mm_set1_epi16((short)(65536 / (2 * r + 1) + 1)), half = _mm_set1_epi16((short)r); __m128i sum = half; for (int i = -r; i <= r; i++) sum = _mm_add_epi16(sum, two(a, b, i));
+    for (int i = 0; i < n; i++) { __m128i v = _mm_mulhi_epu16(sum, inv); v = _mm_packus_epi16(v, v); oa[i] = (uint32_t)_mm_cvtsi128_si32(v); ob[i] = (uint32_t)_mm_extract_epi32(v, 1); sum = _mm_sub_epi16(_mm_add_epi16(sum, two(a, b, i + r + 1)), two(a, b, i - r)); }
 }
-// vertical linha a linha: anda na ordem da memoria em vez de pular de coluna em coluna
-static void boxV(const uint32_t* s, uint32_t* d, int W, int H, int r) {
-    static std::vector<int> acc; acc.assign((size_t)W * 4, 0); int* S = acc.data(); const float inv = 1.f / (2 * r + 1); auto row = [&](int y) { return (const uint8_t*)(s + (size_t)(y < 0 ? 0 : y >= H ? H - 1 : y) * W); };
-    for (int y = -r; y <= r; y++) { const uint8_t* p = row(y); for (int i = 0; i < W * 4; i++) S[i] += p[i]; }
+static void boxV(const uint32_t* s, uint32_t* d, int W, int n, int H, int r) {      // W: passo entre linhas; n: colunas
+    static std::vector<uint16_t> acc; acc.assign((size_t)n * 4 + 16, (uint16_t)r); uint16_t* S = acc.data(); const __m128i inv = _mm_set1_epi16((short)(65536 / (2 * r + 1) + 1)), Z = _mm_setzero_si128();
+    auto row = [&](int y) { return (const uint8_t*)(s + (size_t)(y < 0 ? 0 : y >= H ? H - 1 : y) * W); }; for (int y = -r; y <= r; y++) { const uint8_t* p = row(y); for (int i = 0; i < n * 4; i++) S[i] = (uint16_t)(S[i] + p[i]); }
     for (int y = 0; y < H; y++) {
-        const uint8_t *in = row(y + r + 1), *ou = row(y - r); uint8_t* o = (uint8_t*)(d + (size_t)y * W);
-        for (int i = 0; i < W * 4; i++) { o[i] = (uint8_t)(int)(S[i] * inv + .5f); S[i] += in[i] - ou[i]; }
+        const uint8_t *in = row(y + r + 1), *ou = row(y - r); uint8_t* o = (uint8_t*)(d + (size_t)y * W); int i = 0;
+        for (; i + 16 <= n * 4; i += 16) {
+            __m128i A = _mm_loadu_si128((__m128i*)(S + i)), B = _mm_loadu_si128((__m128i*)(S + i + 8)), I = _mm_loadu_si128((const __m128i*)(in + i)), O = _mm_loadu_si128((const __m128i*)(ou + i));
+            _mm_storeu_si128((__m128i*)(o + i), _mm_packus_epi16(_mm_mulhi_epu16(A, inv), _mm_mulhi_epu16(B, inv)));
+            _mm_storeu_si128((__m128i*)(S + i), _mm_sub_epi16(_mm_add_epi16(A, _mm_unpacklo_epi8(I, Z)), _mm_unpacklo_epi8(O, Z))); _mm_storeu_si128((__m128i*)(S + i + 8), _mm_sub_epi16(_mm_add_epi16(B, _mm_unpackhi_epi8(I, Z)), _mm_unpackhi_epi8(O, Z)));
+        }
+        const unsigned q = 65536 / (2 * r + 1) + 1; for (; i < n * 4; i++) { o[i] = (uint8_t)(S[i] * q >> 16); S[i] = (uint16_t)(S[i] + in[i] - ou[i]); }
     }
 }
-void Glass::blurRaw(float rad) {
-    static std::vector<uint32_t> t2; t2.resize(raw.size()); size_t o = (size_t)y0 * W; int h = H - y0;
-    int r = (int)std::lround(rad * .6f);
-    std::copy(raw.begin() + o, raw.end(), blr.begin() + o);
-    if (r > 0) for (int p = 0; p < 2 + (r > 2); p++) { for (int y = y0; y < H; y++) boxH(&blr[(size_t)y * W], &t2[(size_t)y * W], W, r); boxV(&t2[o], &blr[o], W, h, r); }
-    double L = 0; int n = 0;
-    for (int y = (int)sy; y < sy + sh; y += 3) for (int x = (int)(sx + sr / 2); x < sx + sw - sr / 2; x += 5) {
-        uint32_t p = blr[(size_t)y * W + x]; L += .2126 * (p >> 16 & 255) + .7152 * (p >> 8 & 255) + .0722 * (p & 255); n++;
+void Glass::blurRaw(float rad, bool wide) {
+    int r = (int)std::lround(rad * .6f), P = 2 + (r > 2), m = P * r + 3; bx0 = wide ? 0 : max(0, (int)sx - m), bx1 = wide ? W : min(W, (int)(sx + sw) + m + 1); int n = bx1 - bx0, h = H - y0; size_t o = (size_t)y0 * W + bx0;      // so as colunas que a ilha usa
+    if (r <= 0) for (int y = 0; y < h; y++) memcpy(&blr[o + (size_t)y * W], &raw[o + (size_t)y * W], (size_t)n * 4);
+    else {
+        static std::vector<uint32_t> t2, ln; t2.resize(raw.size()); int L = n + 2 * r + 2; ln.resize((size_t)L * 4); uint32_t *l[4] = { &ln[r + 1], &ln[(size_t)L + r + 1], &ln[(size_t)L * 2 + r + 1], &ln[(size_t)L * 3 + r + 1] };
+        auto pad = [&](uint32_t* p) { for (int i = 1; i <= r + 1; i++) { p[-i] = p[0]; if (i <= r + 1) p[n - 1 + i] = p[n - 1]; } }; std::vector<uint32_t>& d0 = P & 1 ? t2 : blr;
+        for (int y = 0; y < h; y += 2) {
+            int y2 = min(y + 1, h - 1); memcpy(l[0], &raw[o + (size_t)y * W], (size_t)n * 4); memcpy(l[1], &raw[o + (size_t)y2 * W], (size_t)n * 4); int c = 0;
+            for (int p = 0; p < P; p++, c ^= 2) { pad(l[c]); pad(l[c + 1]); boxH2(l[c], l[c + 1], l[c ^ 2], l[(c ^ 2) + 1], n, r); } memcpy(&d0[o + (size_t)y * W], l[c], (size_t)n * 4); memcpy(&d0[o + (size_t)y2 * W], l[c + 1], (size_t)n * 4);
+        }
+        for (int p = 0; p < P; p++) { bool f = (P - p) & 1; boxV(f ? &t2[o] : &blr[o], f ? &blr[o] : &t2[o], W, n, h, r); }
     }
-    if (n) lum = (float)(L / n / 255);
+    double L = 0; int c = 0;
+    for (int y = (int)sy; y < sy + sh; y += 3) for (int x = (int)(sx + sr / 2); x < sx + sw - sr / 2; x += 5) {
+        uint32_t p = blr[(size_t)y * W + x]; L += .2126 * (p >> 16 & 255) + .7152 * (p >> 8 & 255) + .0722 * (p & 255); c++;
+    }
+    if (c) lum = (float)(L / c / 255);
 }
 static inline void samp(const std::vector<uint32_t>& s, int W, int H, float x, float y, float* rgb) {
     x = x < 0 ? 0 : x > W - 1.001f ? W - 1.001f : x; y = y < 0 ? 0 : y > H - 1.001f ? H - 1.001f : y;
@@ -104,35 +114,50 @@ static inline void samp(const std::vector<uint32_t>& s, int W, int H, float x, f
     a = _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), FX)); c = _mm_add_ps(c, _mm_mul_ps(_mm_sub_ps(d, c), FX)); a = _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(c, a), _mm_set1_ps(fy)));
     alignas(16) float o[4]; _mm_store_ps(o, a); rgb[0] = o[2]; rgb[1] = o[1]; rgb[2] = o[0];
 }
+static inline __m128 smp(const std::vector<uint32_t>& s, int W, int H, float x, float y) {      // B, G, R, A em 0..255
+    x = x < 0 ? 0 : x > W - 1.001f ? W - 1.001f : x; y = y < 0 ? 0 : y > H - 1.001f ? H - 1.001f : y; int ix = (int)x, iy = (int)y; __m128 FX = _mm_set1_ps(x - ix); const uint32_t* p = &s[(size_t)iy * W + ix];
+    __m128i u = _mm_cvtepu8_epi16(_mm_loadl_epi64((const __m128i*)p)), v = _mm_cvtepu8_epi16(_mm_loadl_epi64((const __m128i*)(p + W))), Z = _mm_setzero_si128();
+    __m128 a = _mm_cvtepi32_ps(_mm_unpacklo_epi16(u, Z)), b = _mm_cvtepi32_ps(_mm_unpackhi_epi16(u, Z)), c = _mm_cvtepi32_ps(_mm_unpacklo_epi16(v, Z)), d = _mm_cvtepi32_ps(_mm_unpackhi_epi16(v, Z));
+    a = _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), FX)); c = _mm_add_ps(c, _mm_mul_ps(_mm_sub_ps(d, c), FX)); return _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(c, a), _mm_set1_ps(y - iy)));
+}
 void Glass::build(const Style& s, float dark, float ex, int x0, int x1, bool rimOnly) {
-    x1 = min(x1, W);
-    float f = s.refr * ex, op = s.opac;
-    float tr = s.r, tg = s.g, tb = s.b;
+    x0 = max(x0, max(0, (int)(sx - 16 * sc))); x1 = min(min(x1, W), (int)(sx + sw + 16 * sc) + 1);      // fora daqui nem a sombra chega
+    float f = s.refr * ex, op = s.opac, tr = s.r, tg = s.g, tb = s.b;
     if (s.neutral) { tr = lerp(.055f, 1, dark); tg = lerp(.06f, 1, dark); tb = lerp(.075f, 1, dark); }
-    const float sat = 1.28f, I = 1 / 255.f;
+    // As contas de cor sao todas lineares: por pixel sobra corta(K1 * cor + K2 * luz + T) * mul + soma
+    const float sat = 1.28f, k1 = (1 - op) * sat, k2 = (1 - op) * (1 - sat); const __m128 LW = _mm_setr_ps(.0722f, .7152f, .2126f, 0), ZERO = _mm_setzero_ps(), TOP = _mm_set1_ps(255), TI = _mm_setr_ps(tb * op * 255, tg * op * 255, tr * op * 255, 0), RGB1 = _mm_setr_ps(1, 1, 1, 0);
+    float cap = max(sr, sh / 2) + 2; int m0 = max(x0, (int)std::ceil(sx + cap) + 1), m1 = min(x1, (int)(sx + sw - cap)); static std::vector<uint32_t> tmp;
     for (int y = y0; y < H; y++) {
-        float v = cl((y + .5f - sy) / sh), grad = lerp(.05f, -.03f, v);
-        for (int x = x0; x < x1; x++) {
-            size_t k = (size_t)y * W + x; if (rimOnly && !dx[k] && !dy[k]) continue;      // no miolo nada muda quando so a refracao se anima
-            float c = cov[k] * KE, sh_ = min(shd[k] * KS * s.shadow, 1.f);
-            if (c <= 0) { base[k] = (uint32_t)(sh_ * 255 + .5f) << 24; continue; }
-            float r, g, b, ax = dx[k] * KD * f, ay = dy[k] * KD * f;
-            if (ax * ax + ay * ay < 9 && ax * ax + ay * ay > .1f) {   // desvio pequeno: a dispersao nao apareceria
-                float B[3]; samp(blr, W, H, x + ax, y + ay, B); r = B[0] * I; g = B[1] * I; b = B[2] * I;
-            } else if (ax * ax + ay * ay >= 9) {        // dispersao: cada cor refrata um pouco diferente
-                float A[3], B[3], C[3];
-                samp(blr, W, H, x + ax * .93f, y + ay * .93f, A); samp(blr, W, H, x + ax, y + ay, B); samp(blr, W, H, x + ax * 1.07f, y + ay * 1.07f, C);
-                r = A[0] * I; g = B[1] * I; b = C[2] * I;
-            } else { uint32_t p = blr[k]; r = (p >> 16 & 255) * I; g = (p >> 8 & 255) * I; b = (p & 255) * I; }
-            float l = .2126f * r + .7152f * g + .0722f * b;
-            r = lerp(l, r, sat); g = lerp(l, g, sat); b = lerp(l, b, sat);
-            r = lerp(r, tr, op) + grad; g = lerp(g, tg, op) + grad; b = lerp(b, tb, op) + grad;
-            float e = edge[k] * KE * .10f;             // leve sombra interna
-            r = cl(r * (1 - e)); g = cl(g * (1 - e)); b = cl(b * (1 - e));
-            float m = min(rim[k] * KR * s.rim, 1.f);
-            r += (1 - r) * m; g += (1 - g) * m; b += (1 - b) * m;
-            base[k] = pack(r * c, g * c, b * c, c + sh_ * (1 - c));
+        float v = cl((y + .5f - sy) / sh), grad = lerp(.05f, -.03f, v) * 255; const size_t R0 = (size_t)y * W; const __m128 T = _mm_add_ps(TI, _mm_mul_ps(RGB1, _mm_set1_ps(grad)));
+        auto one = [&](int x) {
+            size_t k = R0 + x; if (rimOnly && !dx[k] && !dy[k]) return;      // no miolo nada muda quando so a refracao se anima
+            float c = cov[k] * KE, q = min(shd[k] * KS * s.shadow, 1.f); if (c <= 0) { base[k] = (uint32_t)(q * 255 + .5f) << 24; return; }
+            float ax = dx[k] * KD * f, ay = dy[k] * KD * f, d2 = ax * ax + ay * ay; __m128 p;
+            if (d2 >= 9) p = _mm_blend_ps(_mm_blend_ps(smp(blr, W, H, x + ax * 1.07f, y + ay * 1.07f), smp(blr, W, H, x + ax, y + ay), 2), smp(blr, W, H, x + ax * .93f, y + ay * .93f), 4);      // dispersao: cada cor refrata um pouco diferente
+            else p = d2 > .1f ? smp(blr, W, H, x + ax, y + ay) : _mm_cvtepi32_ps(px4(blr[k]));
+            __m128 l = _mm_mul_ps(p, LW); l = _mm_add_ps(l, _mm_movehl_ps(l, l)); l = _mm_add_ss(l, _mm_shuffle_ps(l, l, 1)); l = _mm_shuffle_ps(l, l, 0);
+            float e = 1 - edge[k] * KE * .10f, m = min(rim[k] * KR * s.rim, 1.f); p = _mm_add_ps(_mm_add_ps(_mm_mul_ps(p, _mm_set1_ps(k1)), _mm_mul_ps(l, _mm_set1_ps(k2))), T); p = _mm_min_ps(_mm_max_ps(_mm_mul_ps(p, _mm_set1_ps(e)), ZERO), TOP);
+            p = _mm_add_ps(_mm_mul_ps(p, _mm_set1_ps((1 - m) * c)), _mm_set1_ps(m * c * 255 + .5f)); __m128i i = _mm_cvttps_epi32(p); i = _mm_packus_epi32(i, i); uint32_t o = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(i, i)); base[k] = (o & 0xFFFFFF) | (uint32_t)((c + q * (1 - c)) * 255 + .5f) << 24;
+        };
+        int x = x0; for (; x < min(m0, x1); x++) one(x);
+        if (m1 > x) {      // miolo: todas as colunas usam os mesmos valores, entao vao de 4 em 4 pixels
+            size_t k = R0 + x; int n = m1 - x; float c = cov[k] * KE, q = min(shd[k] * KS * s.shadow, 1.f), ay = dy[k] * KD * f, d2 = ay * ay; if (rimOnly && !dy[k] && !dx[k]) { x = m1; }
+            else if (c <= 0) { std::fill_n(&base[k], n, (uint32_t)(q * 255 + .5f) << 24); x = m1; }
+            else {
+                const uint32_t* S = &blr[k]; tmp.resize((size_t)n + 4);
+                if (d2 > .1f) {
+                    float g[3] = { ay * 1.07f, ay, ay * .93f }; const uint32_t *A[3], *B[3]; int w[3]; for (int j = 0; j < 3; j++) { float yy = y + (d2 >= 9 ? g[j] : ay); yy = yy < 0 ? 0 : yy > H - 1.001f ? H - 1.001f : yy; int iy = (int)yy; w[j] = (int)((yy - iy) * 256 + .5f); A[j] = &blr[(size_t)iy * W + x]; B[j] = A[j] + W; }
+                    const __m128i mB = _mm_set1_epi32(0xFF), mG = _mm_set1_epi32(0xFF00), mR = _mm_set1_epi32(0xFF0000), Z = _mm_setzero_si128(), wb = _mm_setr_epi16((short)w[0], (short)w[1], (short)w[2], 0, (short)w[0], (short)w[1], (short)w[2], 0), wa = _mm_sub_epi16(_mm_set1_epi16(256), wb), rd = _mm_set1_epi16(128);
+                    auto row = [&](const uint32_t** r, int i) { auto L = [&](int j) { return _mm_loadu_si128((const __m128i*)(r[j] + i)); }; return _mm_or_si128(_mm_or_si128(_mm_and_si128(L(0), mB), _mm_and_si128(L(1), mG)), _mm_and_si128(L(2), mR)); };
+                    int i = 0; for (; i + 4 <= n; i += 4) { __m128i a = row(A, i), b = row(B, i); auto mx = [&](__m128i p, __m128i t) { return _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(p, wa), _mm_mullo_epi16(t, wb)), rd), 8); }; _mm_storeu_si128((__m128i*)&tmp[i], _mm_packus_epi16(mx(_mm_unpacklo_epi8(a, Z), _mm_unpacklo_epi8(b, Z)), mx(_mm_unpackhi_epi8(a, Z), _mm_unpackhi_epi8(b, Z)))); }
+                    for (; i < n; i++) { uint32_t o = 0; for (int j = 0; j < 3; j++) { int h = j * 8; o |= (uint32_t)(((A[j][i] >> h & 255) * (256 - w[j]) + (B[j][i] >> h & 255) * w[j] + 128) >> 8) << h; } tmp[i] = o; } S = tmp.data();
+                }
+                float e = 1 - edge[k] * KE * .10f, m = min(rim[k] * KR * s.rim, 1.f); const __m128 a1 = _mm_set1_ps(k1 * e), l1 = _mm_set1_ps(k2 * e * .2126f), l2 = _mm_set1_ps(k2 * e * .7152f), l3 = _mm_set1_ps(k2 * e * .0722f), tR = _mm_set1_ps((tr * op * 255 + grad) * e), tG = _mm_set1_ps((tg * op * 255 + grad) * e), tB = _mm_set1_ps((tb * op * 255 + grad) * e), mu = _mm_set1_ps((1 - m) * c), ad = _mm_set1_ps(m * c * 255 + .5f); const uint32_t al = (uint32_t)((c + q * (1 - c)) * 255 + .5f) << 24; const __m128i AL = _mm_set1_epi32((int)al), M = _mm_set1_epi32(255);
+                auto four = [&](__m128i p) { __m128 b = _mm_cvtepi32_ps(_mm_and_si128(p, M)), g = _mm_cvtepi32_ps(_mm_and_si128(_mm_srli_epi32(p, 8), M)), r = _mm_cvtepi32_ps(_mm_and_si128(_mm_srli_epi32(p, 16), M)), l = _mm_add_ps(_mm_add_ps(_mm_mul_ps(r, l1), _mm_mul_ps(g, l2)), _mm_mul_ps(b, l3)); auto fin = [&](__m128 v, __m128 t) { return _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(v, a1), l), t), ZERO), TOP), mu), ad)); }; return _mm_or_si128(_mm_or_si128(AL, _mm_slli_epi32(fin(r, tR), 16)), _mm_or_si128(_mm_slli_epi32(fin(g, tG), 8), fin(b, tB))); };
+                int i = 0; uint32_t* o = &base[k]; for (; i + 4 <= n; i += 4) _mm_storeu_si128((__m128i*)(o + i), four(_mm_loadu_si128((const __m128i*)(S + i)))); for (; i < n; i++) o[i] = (uint32_t)_mm_cvtsi128_si32(four(_mm_cvtsi32_si128((int)S[i]))); x = m1;
+            }
         }
+        for (; x < x1; x++) one(x);
     }
 }
 void Glass::release() {      // devolve a memoria enquanto as ilhas estao escondidas

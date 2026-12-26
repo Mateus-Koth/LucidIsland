@@ -47,7 +47,9 @@ struct Glass {
     void shape(int w, int h, float x, float y, float ww, float hh, float r, float scale);
     std::vector<std::pair<int, int>> reshape(float x, float ww);   // so muda a largura: devolve as colunas alteradas
     void cols(int x0, int x1);
-    void blurRaw(float radiusPx);
+    int bx0 = 0, bx1 = 0;             // colunas ja desfocadas
+    bool blurred(float radiusPx) const { float m = 3.f * std::lround(radiusPx * .6f); return bx0 <= std::max(0.f, sx - m) && bx1 >= std::min((float)W, sx + sw + m); }
+    void blurRaw(float radiusPx, bool wide = true);
     void release();
     void build(const Style& s, float dark, float extraRefr, int x0 = 0, int x1 = 1 << 30, bool rimOnly = false);  // dark: 0 = conteudo claro, 1 = conteudo escuro
     void begin() { out = base; }

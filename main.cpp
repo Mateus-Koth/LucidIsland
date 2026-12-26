@@ -5,6 +5,7 @@
 #include "text.h"
 #include "bt.h"
 #include "mix.h"
+#include "dup.h"
 #include "tray.h"
 #include <cwchar>
 #include <commdlg.h>
@@ -17,6 +18,7 @@ static Apps apps; static SysMon mon_; static Bright bright; static Bluetooth bt;
 static HWND lastFg = 0; static ULONGLONG refreshAt = 0;
 enum Mode { NORMAL, LIGHT, SLEEP }; static std::atomic<Mode> mode{ NORMAL };      // LIGHT: jogo em janela; SLEEP: jogo em tela cheia, tudo parado
 static std::atomic<HWND> moving{ (HWND)0 }; static std::atomic<float> boostT{ -99.f }, capReq{ 0.f }; static float wakeT = 0, slowAt = 0; static HWND gameWnd = 0;
+static std::atomic<bool> rtGo{ false }, posted{ false }; static std::atomic<float> rtGap{ 1 / 60.f }; static bool inMove = false; static float fpsSeen = 0;      // vidro em tempo real: a thread de captura so le estes valores
 static inline int px(float d) { return (int)std::lround(d * S); }
 static ULONGLONG now() { return GetTickCount64(); }
 static float secs() { static LARGE_INTEGER f, z; if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&z); } LARGE_INTEGER c; QueryPerformanceCounter(&c); return (float)((double)(c.QuadPart - z.QuadPart) / f.QuadPart); }
@@ -33,7 +35,7 @@ static void pace(float t0) {   // acompanha o monitor: um desenho por atualizaca
     int n = std::max(1, mode == LIGHT ? (int)std::lround(hertz / 60.f) : (int)std::ceil(hertz / 170.f)); for (int i = 0; i < n; i++) DwmFlush(); float u = secs() - t0, lo = .85f * n / hertz; if (u < lo) nap(lo - u);      // DwmFlush pode voltar sem esperar
 }
 static void nap(float s) {   // espera curta e precisa sem acelerar o relogio do sistema inteiro
-    static HANDLE t = CreateWaitableTimerExW(0, 0, 0x2, TIMER_ALL_ACCESS); if (s <= 0) return; LARGE_INTEGER d; d.QuadPart = -(LONGLONG)(s * 1e7); if (t && SetWaitableTimer(t, &d, 0, 0, 0, FALSE)) WaitForSingleObject(t, 100); else Sleep((DWORD)(s * 1000) + 1);
+    static thread_local HANDLE t = CreateWaitableTimerExW(0, 0, 0x2, TIMER_ALL_ACCESS); if (s <= 0) return; LARGE_INTEGER d; d.QuadPart = -(LONGLONG)(s * 1e7); if (t && SetWaitableTimer(t, &d, 0, 0, 0, FALSE)) WaitForSingleObject(t, 100); else Sleep((DWORD)(s * 1000) + 1);
 }
 
 // ---------------- configuracao ----------------
@@ -114,21 +116,24 @@ struct Dib {
 static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
 // Olha o que esta atras do vidro em uma thread propria. Copiar a tela pode esperar a placa de video por alguns
 // milissegundos; feito aqui, a animacao nunca para. Quem desenha so recebe o resultado, e so quando algo mudou.
+__attribute__((optimize("O3"))) static bool differs(const uint32_t* s, const uint32_t* o, int n) { uint32_t d = 0; for (int i = 0; i < n; i++) d |= (s[i] ^ o[i]) & 0xFFFFFF; return d; }      // o alfa varia conforme a captura e nao importa
+__attribute__((optimize("O3"))) static void opaque(uint32_t* o, const uint32_t* s, int n) { for (int i = 0; i < n; i++) o[i] = s[i] | 0xFF000000; }
 struct Feed {
-    std::mutex m; RECT rc{}; bool on = false; int w = 0, h = 0, a0 = 0, a1 = 0, b0 = 0, b1 = 0; vector<uint32_t> px; uint32_t epoch = 0; std::atomic<uint32_t> gen{ 0 }; float capT = -9, chT = -9, runT = -9;
+    std::mutex m; RECT rc{}; bool on = false; int w = 0, h = 0, a0 = 0, a1 = 0, b0 = 0, b1 = 0; vector<uint32_t> px; uint32_t epoch = 0; std::atomic<uint32_t> gen{ 0 }, gs[2]{}; float capT = -9, chT = -9, runT = -9;
     float due(float t) const {       // rapido enquanto muda, espacando ate 1 vez a cada 2 s quando esta parado
         if (mode == SLEEP) return 1e9f; if (mode == LIGHT) return capT < capReq ? capReq + .12f : 1e9f; float q = t - std::max(chT, boostT.load());
-        if (HWND d = moving) { RECT a, x; if (GetWindowRect(d, &a) && IntersectRect(&x, &a, &rc)) return capT + .016f; }       // janela arrastada por tras das ilhas
-        if (t - chT < .5f) return capT + (t - runT > 2 ? .066f : .016f); return capT + (q < 2 ? .1f : q < 8 ? .3f : q < 40 ? 1.f : 2.f);
+        if (HWND d = moving) { RECT a, x; if (GetWindowRect(d, &a) && IntersectRect(&x, &a, &rc)) return capT + .031f; if (t - chT > .5f) return std::max(t + .03f, capT + .1f); }       // janela arrastada: enquanto esta longe das ilhas, so olha a posicao dela
+        if (t - chT < .5f) return capT + (t - runT > 2 ? .066f : .031f); return capT + (q < 2 ? .1f : q < 8 || rtGo ? .3f : q < 40 ? 1.f : 2.f);
     }
     static bool shot(Dib& d, const RECT& r) {
         int W = r.right - r.left, H = r.bottom - r.top; d.size(W, H);
         if (testing) { int o = _wtoi(_wgetenv(L"ILHAS_TESTE")) == 3 ? (int)(secs() * 90) : 0; for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) d.p[(size_t)j * d.w + i] = wall.px[(size_t)std::clamp((int)r.top + j - wall.top, 0, wall.h - 1) * wall.w + (r.left + i + o) % wall.w]; return true; }
         HDC s = GetDC(0); BOOL ok = BitBlt(d.dc, 0, 0, W, H, s, r.left, r.top, SRCCOPY); ReleaseDC(0, s); GdiFlush(); return ok;
     }
-    void put(Dib& d, float t, bool first) {       // com m travado
-        bool ch = first; for (int j = 0; j < h; j++) { uint32_t *s = d.p + (size_t)j * d.w, *o = &px[(size_t)j * w]; if (!ch) ch = (a1 > a0 && memcmp(s + a0, o + a0, (a1 - a0) * 4)) || (b1 > b0 && memcmp(s + b0, o + b0, (b1 - b0) * 4)); memcpy(o, s, w * 4); }
-        capT = t; if (ch) { if (!first) { if (t - chT > .5f) runT = t; chT = t; } gen++; }
+    void put(Dib& d, float t, bool first) { put(d.p, d.w, t, first); }
+    void put(const uint32_t* src, int step, float t, bool first) {       // com m travado; cada ilha so se redesenha se o pedaco dela mudou
+        bool ca = first, cb = first; for (int j = 0; j < h; j++) { const uint32_t* s = src + (size_t)j * step; uint32_t* o = &px[(size_t)j * w]; if (!ca && a1 > a0) ca = differs(s + a0, o + a0, a1 - a0); if (!cb && b1 > b0) cb = differs(s + b0, o + b0, b1 - b0); opaque(o, s, w); }
+        bool ch = ca || cb; if (ca) gs[0]++; if (cb) gs[1]++; capT = t; if (ch) { if (!first) { if (t - chT > .5f) runT = t; chT = t; } gen++; }
     }
     void aim(const RECT& r) {       // area nova: a primeira imagem vem na hora
         std::lock_guard<std::mutex> l(m); if (on && EqualRect(&r, &rc)) return; rc = r; w = r.right - r.left; h = r.bottom - r.top; if (w <= 0 || h <= 0) { on = false; w = h = 0; return; } on = true; epoch++; px.resize((size_t)w * h); a0 = b0 = b1 = 0; a1 = w; static Dib d; if (shot(d, r)) put(d, secs(), true);
@@ -141,20 +146,45 @@ struct Feed {
 };
 static struct Watcher {
     Feed bar, note, pane, view; HANDLE ev = CreateEventW(0, FALSE, FALSE, 0); std::atomic<bool> up{ false };
+    Dup dup; float lastCap = 0, hotT = -99; bool viaGpu = false;
+    void rest(float s) { if (s < .05f && s > 0) { static HANDLE t = CreateWaitableTimerExW(0, 0, 0x2, TIMER_ALL_ACCESS); LARGE_INTEGER q; q.QuadPart = -(LONGLONG)(s * 1e7); if (t && SetWaitableTimer(t, &q, 0, 0, 0, FALSE)) { HANDLE w[] = { ev, t }; WaitForMultipleObjects(2, w, FALSE, 100); return; } } WaitForSingleObject(ev, s > 1e8f ? INFINITE : (DWORD)std::max(1.f, s * 1000 + .5f)); }
+    static void tell() { if (!posted.exchange(true)) PostMessageW(ctrl, WM_APP + 12, 0, 0); }
+    static bool same(const uint32_t* a, int as, const Dib& b, int w, int h) { int n = 0, k = 0; for (int y = 1; y < h; y += 3) for (int x = 1; x < w; x += 3) { uint32_t p = a[(size_t)y * as + x], q = b.p[(size_t)y * b.w + x]; int m = 0; for (int c = 0; c < 24; c += 8) m = std::max(m, std::abs((int)(p >> c & 255) - (int)(q >> c & 255))); n++; k += m > 28; } return k * 66 < n; }
+    void real(Dib& d) {       // um quadro do modo tempo real
+        float gap = rtGap; bool top = gap <= 1.15f / hertz; if (!testing) dup.open(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), secs());
+        if (dup.d) {
+            float w = lastCap + gap - secs(); if (!top && w > 0) nap(w); if (dup.next(60) < 1) return; lastCap = secs();
+            for (Feed* f : { &bar, &note, &pane, &view }) {
+                RECT r; uint32_t e; { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; r = f->rc; e = f->epoch; } if (!dup.touches(r) && dup.trial < 0) continue; uint32_t g = f->gen;
+                if (dup.trial >= 0) {      // primeiros quadros: confere com a captura comum antes de confiar (HDR ou driver estranho mudariam as cores)
+                    if (!f->shot(d, r)) continue; bool eq = false; dup.read(r, [&](const uint32_t* p, int s) { eq = same(p, s, d, r.right - r.left, r.bottom - r.top); }); { std::lock_guard<std::mutex> l(f->m); if (f->on && f->epoch == e) f->put(d, secs(), false); } if (eq) dup.trial = -1; else if (++dup.trial > 40) { dup.bad = true; dup.close(); if (f->gen != g) tell(); return; }
+                } else dup.read(r, [&](const uint32_t* p, int s) { std::lock_guard<std::mutex> l(f->m); if (f->on && f->epoch == e) f->put(p, s, secs(), false); });
+                if (f->gen != g) tell();
+            }
+            dup.done(); viaGpu = dup.trial < 0; return;
+        }
+        viaGpu = false; if (top) DwmFlush(); float w = lastCap + gap * (top ? .9f : 1) - secs(); if (w > 0) nap(w); lastCap = secs();
+        for (Feed* f : { &bar, &note, &pane, &view }) { RECT r; uint32_t e; { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; r = f->rc; e = f->epoch; } bool ok = f->shot(d, r); uint32_t g = f->gen; { std::lock_guard<std::mutex> l(f->m); if (!f->on || f->epoch != e) continue; if (ok) f->put(d, secs(), false); else f->capT = secs(); } if (f->gen != g) tell(); }
+    }
     void run() {
         Dib d; for (;;) {
+            if (rtGo) {
+                float t = secs(), ch = boostT; bool near_ = false, any = false; HWND w = moving; RECT a{}; if (w) { GetWindowRect(w, &a); InflateRect(&a, 60, 60); } for (Feed* f : { &bar, &note, &pane, &view }) { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; any = true; ch = std::max(ch, f->chT); RECT x; if (w && IntersectRect(&x, &a, &f->rc)) near_ = true; }
+                if (any && (near_ || t - ch < 1.5f)) { hotT = t; real(d); continue; } if (any && w) { rest(std::max(.008f, rtGap.load())); continue; }      // arrastando longe das ilhas: so olha onde a janela esta
+                if (dup.d && t - hotT > 20) dup.drop();
+            } else if (dup.dev) dup.close();
             float next = 1e9f; for (Feed* f : { &bar, &note, &pane, &view }) {
                 RECT r; uint32_t e; { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; r = f->rc; e = f->epoch; float q = f->due(secs()); if (q > secs() + .0005f) { next = std::min(next, q); continue; } }
-                bool ok = f->shot(d, r); std::lock_guard<std::mutex> l(f->m); if (!f->on || f->epoch != e) { next = 0; continue; } uint32_t g = f->gen; if (ok) f->put(d, secs(), false); else f->capT = secs(); if (f->gen != g) PostMessageW(ctrl, WM_NULL, 0, 0); next = std::min(next, f->due(secs()));
+                bool ok = f->shot(d, r); std::lock_guard<std::mutex> l(f->m); if (!f->on || f->epoch != e) { next = 0; continue; } uint32_t g = f->gen; if (ok) f->put(d, secs(), false); else f->capT = secs(); if (f->gen != g) tell(); next = std::min(next, f->due(secs()));
             }
-            float s = next - secs(); WaitForSingleObject(ev, next > 1e8f ? INFINITE : (DWORD)std::max(1.f, s * 1000 + .5f));
+            if (dup.d && !(next < secs() + 5)) next = secs() + 5; rest(next > 1e8f ? next : std::max(.001f, next - secs()));
         }
     }
     void poke() { if (live && !up.exchange(true)) std::thread([this] { run(); }).detach(); SetEvent(ev); }
 } watcher;
 static void boost() { boostT = capReq = secs(); watcher.poke(); }      // algo mexeu na tela: volta a olhar o fundo com frequencia
 struct Surface {
-    Feed* feed = 0; uint32_t seen = 0;
+    Feed* feed = 0; uint32_t seen = 0; int seg = 0; bool fed = false; int upA = 0, upB = 0, upW = 0, upH = 0;
     HWND h = 0; Glass g; Dib cap, scr; int x = 0, y = 0; Spring dark; std::vector<std::pair<int, int>> part; bool dirty = true, rim = false, frozen = false, excluded = false; float needBlur = -1; vector<uint32_t> strip;
     void create(DWORD ex) {
         h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | ex, L"IlhasVidro", APP, WS_POPUP, 0, 0, 10, 10, 0, 0, HI, this); SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)this); affinity(); dark.k = 90; dark.c = 19;
@@ -166,7 +196,7 @@ struct Surface {
     void affinity() { excluded = live && cfg.shots < .5f && (testing || SetWindowDisplayAffinity(h, 0x11 /*WDA_EXCLUDEFROMCAPTURE*/)); if (!excluded && feed) feed->stop(); if (!excluded) SetWindowDisplayAffinity(h, 0); }
     bool grab(bool force) {   // copia o que esta atras da janela; true se mudou
         int W = g.W, H = g.H, y0 = g.y0; bool ch = force;
-        if (excluded && feed) { seen = feed->gen; feed->copy(x, y, W, y0, H, g.raw.data()); return true; }
+        if (excluded && feed) { seen = feed->gs[seg]; feed->copy(x, y, W, y0, H, g.raw.data()); return true; }
         if (frozen && !strip.empty()) {
             int MW = snapR.right - snapR.left, MH = snapR.bottom - snapR.top; for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) g.raw[(size_t)j * W + i] = strip[(size_t)std::clamp(y + j - (int)snapR.top, 0, MH - 1) * MW + std::clamp(x + i - (int)snapR.left, 0, MW - 1)]; return true;
         }
@@ -180,19 +210,21 @@ struct Surface {
         return ch;
     }
     // prepara o fundo; true se a base foi refeita
-    bool update(float, const Style& st, bool moved, float ex = 1) {
-        if (moved || (excluded && feed && feed->gen != seen)) { if ((!frozen || needBlur < 0) && grab(true)) needBlur = -1; }       // sem captura ao vivo, o painel usa uma foto so
-        if (needBlur != st.blur) { g.blurRaw(st.blur * S); needBlur = st.blur; dirty = true; }
+    bool update(float, const Style& st, bool moved, float ex = 1, bool wide = true) {
+        bool nw = excluded && feed && feed->gs[seg] != seen; fed |= nw; if (moved || nw) { if ((!frozen || needBlur < 0) && grab(true)) needBlur = -1; }       // sem captura ao vivo, o painel usa uma foto so
+        if (needBlur != st.blur) { g.blurRaw(st.blur * S, wide); needBlur = st.blur; dirty = true; } else if (!g.blurred(st.blur * S)) g.blurRaw(st.blur * S);
         float L = g.lum * (1 - st.opac * .8f) + st.opac * .8f * (st.neutral ? g.lum : .2126f * st.r + .7152f * st.g + .0722f * st.b);
         float want = dark.t > .5f ? (L > .49f) : (L > .57f); if (want != dark.t) dark.t = want;
         if (dirty) g.build(st, dark.x, ex); else if (rim) g.build(st, dark.x, ex, 0, 1 << 30, true); else if (part.empty()) return false; else for (auto& p : part) g.build(st, dark.x, ex, p.first, p.second);     // largura mudou: refaz so as pontas
         dirty = rim = false; part.clear(); return true;
     }
-    void release() { g.release(); cap.free(); scr.free(); strip.clear(); strip.shrink_to_fit(); needBlur = -1; dirty = true; }
+    void release() { g.release(); cap.free(); scr.free(); strip.clear(); strip.shrink_to_fit(); needBlur = -1; dirty = true; upW = 0; }
     void present(float a) {
         scr.size(g.W, g.H); for (int j = 0; j < g.H; j++) memcpy(scr.p + (size_t)j * scr.w, &g.out[(size_t)j * g.W], g.W * 4);
         if (testing) for (int j = 0; j < g.H; j++) for (int i = 0; i < g.W; i++) { uint32_t &o = scr.p[(size_t)j * scr.w + i], b = g.raw[(size_t)j * g.W + i], ia = 255 - (o >> 24), r = 0xFF000000; if (ia == 255) continue; if (j < g.y0) b = wall.px[(size_t)std::clamp(y + j - wall.top, 0, wall.h - 1) * wall.w + std::clamp(x + i, 0, wall.w - 1)]; for (int q = 0; q < 24; q += 8) r |= std::min((o >> q & 255) + (b >> q & 255) * ia / 255, 255u) << q; o = r; }
-        POINT d{ x, y }, z{}; SIZE sz{ g.W, g.H }; BLENDFUNCTION b{ AC_SRC_OVER, 0, (BYTE)(std::clamp(a, 0.f, 1.f) * 255), AC_SRC_ALPHA }; UpdateLayeredWindow(h, 0, &d, &sz, scr.dc, &z, 0, &b, ULW_ALPHA);
+        POINT d{ x, y }, z{}; SIZE sz{ g.W, g.H }; BLENDFUNCTION b{ AC_SRC_OVER, 0, (BYTE)(std::clamp(a, 0.f, 1.f) * 255), AC_SRC_ALPHA };
+        int A = std::max(0, (int)(g.sx - 18 * S)), B = std::min(g.W, (int)(g.sx + g.sw + 18 * S) + 1); RECT dr{ std::min(A, upA), 0, std::max(B, upB), g.H }; bool part_ = upW == g.W && upH == g.H; upA = A; upB = B; upW = g.W; upH = g.H;      // manda para o Windows so as colunas da ilha
+        UPDATELAYEREDWINDOWINFO u{ sizeof u, 0, &d, &sz, scr.dc, &z, 0, &b, ULW_ALPHA, part_ ? &dr : 0 }; if (!UpdateLayeredWindowIndirect(h, &u)) UpdateLayeredWindow(h, 0, &d, &sz, scr.dc, &z, 0, &b, ULW_ALPHA);
     }
 };
 
@@ -359,7 +391,7 @@ struct Island {
         spread(gl, gr); float sx = ml - gl, sw = w + gl + gr; if (s.excluded) { watcher.bar.aim(RECT{ MON.left, MON.bottom - mb - h - px(10), MON.right, MON.bottom }); if (mv) watchBar(); }
         if (mv || std::fabs(s.g.sr - std::max(r, .5f)) > .3f || s.g.sh != h) { s.g.shape(W, H, sx, pt, sw, h, r, S); s.dirty = true; mv = true; } else if (std::fabs(sx - s.g.sx) > .02f || std::fabs(sw - s.g.sw) > .02f) { for (auto& p : s.g.reshape(sx, sw)) s.part.push_back(p); }
         if (s.dark.busy()) s.dirty = true; if (an && inside) { aim(); if (tip.on && hot >= 0 && tip.who == this) tip.wantX = s.x + itemX(items[hot]); if (!sysIsle && hot >= 0 && peek.on && items[hot].app == peek.want) peek.wantX = s.x + itemX(items[hot]); }
-        if (!s.update(t, style, mv) && !an && !dirty) return; dirty = false; draw(); s.present(1);
+        if (!s.update(t, style, mv, 1, inside || an) && !an && !dirty) return; dirty = false; draw(); s.present(1);
     }
     bool busy() {
         if (width.busy() || bx.busy() || bw.busy() || ba.busy() || la.busy() || s.dark.busy() || dirty || s.dirty) return true;
@@ -447,14 +479,15 @@ static void apply(bool geometry) {      // vale na hora, enquanto o controle e a
 static void (*onSaved)(bool) = 0;
 static void setAuto(int); static void keepOwn();
 static void commit() { keepOwn(); if (apps.need() > apps.srcPx) { apps.sharpen(); syncApps(); } reserve(); bool ok = saveCfg(); if (onSaved) onSaved(ok); slowAt = 0; }     // ao soltar: grava e reserva o espaco certo na tela
-static void setAuto(int m); static void autoTick(bool force); static void keepOwn(); static void openSound();
+static void setRt(bool on); static void setLite(bool on); static void rtSync(); static void setAuto(int m); static void autoTick(bool force); static void keepOwn(); static void openSound();
 static void demoHover() { demoT = secs() + 1.6f; }
 static vector<PI> settings() {
     vector<PI> v; auto add = [&](PT t, const wchar_t* s, std::function<void()> f = {}, bool on = false) { PI p; p.t = t; p.text = s; p.fn = f; p.on = on; v.push_back(p); };
     add(P_ROW, L"Personalizar\u2026", [] { panel.close(); openUi(); }); add(P_SEP, L"");
     add(P_TOGGLE, L"Abrir ao iniciar o Windows", [] { setAutostart(!autostart()); }, autostart());
     add(P_TOGGLE, L"Pr\u00E9via das janelas", [] { cfg.peek = cfg.peek < .5f; if (cfg.peek < .5f) peek.hide(); saveCfg(); }, cfg.peek > .5f);
-    add(P_TOGGLE, L"Modo leve (jogos em janela)", [] { cfg.lite = cfg.lite < .5f; slowAt = 0; saveCfg(); }, cfg.lite > .5f);
+    if (live) add(P_TOGGLE, L"Vidro em tempo real", [] { setRt(cfg.rt < .5f); }, cfg.rt > .5f);
+    add(P_TOGGLE, L"Modo leve (jogos em janela)", [] { setLite(cfg.lite < .5f); }, cfg.lite > .5f);
     { PI p; p.t = P_ROW; p.text = L"Estilo autom\u00E1tico"; p.sub = cfg.aut > 1.5f ? L"Papel de parede" : cfg.aut > .5f ? L"Dia e noite" : L"Desligado"; p.fn = [] { setAuto(((int)cfg.aut + 1) % 3); panel.refresh(); }; v.push_back(p); }
     if (sys.audio) add(P_ROW, L"Sa\u00EDda de som e volumes\u2026", [] { panel.close(); openSound(); });
     add(P_SEP, L""); add(P_ROW, L"Gerenciador de Tarefas", [] { panel.close(); run(L"taskmgr.exe"); }); add(P_ROW, L"Fechar o Ilhas", [] { panel.close(); quitting = true; }); return v;
@@ -529,7 +562,27 @@ void Island::click(int n, bool right, bool mid) {
 }
 
 static bool nightNow();
+static void setRt(bool); static void rtSync(); static wstring rtNote();
 #include "ui.h"
+// ---------------- vidro em tempo real ----------------
+static void rtSync() {      // a opcao so vale com o app em uso normal: jogo, bateria (se pedido) e modo leve desligam sozinhos
+    float f = std::min(cfg.rtFps, (float)hertz); rtGap = 1 / std::max(f, 24.f); bool go = live && cfg.rt > .5f && cfg.shots < .5f && mode == NORMAL && !(cfg.rtBat > .5f && sys.bat && !sys.chg); if (go != rtGo) { rtGo = go; watcher.poke(); }
+}
+static void setRt(bool on) {
+    if (on == (cfg.rt > .5f)) return; cfg.rt = on; if (!on) { cfg.lite = cfg.rtBack; cfg.rtBack = 0; } else { cfg.rtBack = cfg.lite; cfg.lite = 0;      // ao desligar, volta para o modo leve se era ele que estava em uso
+        if (cfg.shots > .5f) { cfg.shots = 0; applyShots(); } } slowAt = 0; rtSync(); saveCfg(); if (ui.h) { ui.build(); ui.redraw(); }
+}
+static void setLite(bool on) { cfg.lite = on; if (on) cfg.rt = 0; slowAt = 0; rtSync(); saveCfg(); if (ui.h) { ui.build(); ui.redraw(); } }
+static void meter(float t) {      // quantos quadros a barra realmente desenhou enquanto o fundo mudava
+    static float t0 = 0, tl = -9; static int n = 0; if (t - tl > .15f) { t0 = t; n = 0; } else n++; tl = t; if (t - t0 > .5f) { fpsSeen = n / (t - t0); t0 = t; n = 0; if (ui.h && ui.tab == Ui::NT - 1) ui.redraw(); }
+}
+static wstring rtNote() {
+    if (!live) return L"Este computador n\u00E3o deixa o app ver o fundo em tempo real."; if (cfg.lite > .5f) return L"Com o Modo leve, o vidro fica parado e gasta o m\u00EDnimo."; if (cfg.rt < .5f) return L"Desligado, a barra acompanha o fundo a uns 30 quadros por segundo e gasta quase nada."; if (cfg.rtBat > .5f && sys.bat && !sys.chg) return L"Na bateria agora: o tempo real volta quando ligar na tomada.";
+    if (fpsSeen < 1) return L"Arraste uma janela por tr\u00E1s da barra para medir."; return L"\u00DAltima medi\u00E7\u00E3o: " + std::to_wstring((int)std::lround(fpsSeen)) + L" quadros por segundo" + (watcher.viaGpu ? L"." : L" (captura comum).");
+}
+static void moveFrame() {      // arrastar a propria janela do Ilhas prende o laco principal; o desenho segue por aqui
+    static float l = 0; float t = secs(), dt = std::min(t - l, .05f); l = t; dock.frame(t, dt); stat.frame(t, dt); if (dock.s.fed || stat.s.fed) { dock.s.fed = stat.s.fed = false; meter(t); }
+}
 // ---------------- estilo automatico ----------------
 static bool nightNow() {
     if (cfg.autoBy > .5f) { DWORD lt = 1, n = 4; RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, 0, &lt, &n); return !lt; }
@@ -580,8 +633,9 @@ static LRESULT CALLBACK ctrlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP + 3: { std::unique_ptr<wstring> f((wstring*)l); ui.fileDone(w != 0, *f); } return 0;
     case WM_APP + 4: if (l == WM_LBUTTONUP || l == WM_RBUTTONUP) PostMessageW(h, WM_APP + 5, 0, 0); return 0;
     case WM_APP + 5: if (mode != SLEEP) trayMenu(); return 0;
-    case WM_APP + 1: if (panel.drag < 0) { sys = mon_.get(); syncStat(); if (panel.key == QUICK) panel.refresh(); } return 0;
+    case WM_APP + 1: if (panel.drag < 0) { sys = mon_.get(); syncStat(); rtSync(); if (panel.key == QUICK) panel.refresh(); } return 0;
     case WM_APP + 7: { std::unique_ptr<IconDone> d((IconDone*)l); d->a->src = std::move(d->src); d->a->lv = iconLevels(d->a->src, apps.iconPx, apps.zoom); if (!d->name.empty()) d->a->name = d->name; syncApps(); } return 0;
+    case WM_APP + 12: posted = false; if (inMove && mode != SLEEP) moveFrame(); return 0;
     case WM_APP + 11: wtint.c = (COLORREF)w; wtint.ok = true; WritePrivateProfileStringW(L"papel", L"cor", std::to_wstring((int)w).c_str(), iniPath().c_str()); if (cfg.aut > 1.5f) { apply(false); if (ui.h) ui.redraw(); } return 0;
     case WM_APP + 8: case WM_APP + 6: case WM_APP + 10: if (panel.key == QUICK) panel.refresh(); return 0;
     case WM_DISPLAYCHANGE: case WM_DPICHANGED: relayout = true; layoutAt = secs() + .4f; slowAt = 0; return 0;     // espera assentar: jogos trocam a resolucao ao abrir
@@ -647,7 +701,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     WNDCLASSW a{}; a.lpfnWndProc = ctrlProc; a.hInstance = hi; a.lpszClassName = L"IlhasControle"; RegisterClassW(&a); a.lpfnWndProc = wndProc; a.lpszClassName = L"IlhasVidro"; RegisterClassW(&a);
     ctrl = CreateWindowExW(WS_EX_TOOLWINDOW, L"IlhasControle", APP, WS_POPUP, 0, 0, 1, 1, 0, 0, hi, 0); apps.mine = ctrl;
     { MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi); MON = mi.rcMonitor; } live = testing ? _wtoi(te) >= 2 : captureTest(); dock.s.feed = stat.s.feed = &watcher.bar; tip.s.feed = &watcher.note; panel.s.feed = &watcher.pane; peek.s.feed = &watcher.view; a.lpfnWndProc = thumbProc; a.lpszClassName = L"IlhasPrevia"; RegisterClassW(&a);
-    dock.s.create(WS_EX_NOACTIVATE); stat.s.create(WS_EX_NOACTIVATE); stat.sysIsle = true; tip.s.create(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT); panel.s.create(0); peek.s.create(WS_EX_NOACTIVATE); panel.A.k = 210; panel.A.c = 25;
+    dock.s.create(WS_EX_NOACTIVATE); stat.s.create(WS_EX_NOACTIVATE); stat.sysIsle = true; stat.s.seg = 1; tip.s.create(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT); panel.s.create(0); peek.s.create(WS_EX_NOACTIVATE); panel.A.k = 210; panel.A.c = 25;
     if (!testing) { wchar_t e[MAX_PATH]; GetModuleFileNameW(0, e, MAX_PATH); wstring c = L"\"" + wstring(e) + L"\" --vigia " + std::to_wstring(GetCurrentProcessId()); STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; if (CreateProcessW(0, &c[0], 0, 0, FALSE, 0, 0, 0, &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); } }
     lastFg = GetForegroundWindow(); doLayout(); relayout = false; apps.srcPx = apps.need(); apps.setPins(); wallDirty = false; if (testing) loadWall(); syncApps();
     realBar = Tray::real(); tray.changed = [] { if (panel.open && panel.make && panel.key == K_CHEV * 100000) { size_t c = std::max<size_t>(tray.visible().size(), 1); panel.width = tray.visible().empty() ? 200 : 14 + 42.f * std::min<size_t>(c, 5) + 2; panel.refresh(); } }; tray.start(hi);
@@ -662,7 +716,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
         float t = secs(), dt = std::min(t - last, .05f); last = t; ULONGLONG n = now(); wakeT = t + 30;
         if (t >= slowAt) {      // rede de seguranca; no dia a dia quem acorda o app sao os avisos do Windows
             HWND f = GetForegroundWindow(); DWORD p = 0; if (f) GetWindowThreadProcessId(f, &p); if (f != lastFg && (p != GetCurrentProcessId() || f == uiWnd)) { lastFg = f; if (!refreshAt) refreshAt = n; }
-            setMode(detect()); slowAt = t + (mode == SLEEP ? 4.f : 2.5f); hideReal();
+            setMode(detect()); rtSync(); slowAt = t + (mode == SLEEP ? 4.f : 2.5f); hideReal();
             if (mode != SLEEP) {
                 autoTick(false); static float wallT = 0; if (cfg.aut > 1.5f && t >= wallT) { wallT = t + 20; wallCheck(false); }
                 if (!shown || !panel.vis) { static HWND topFg = 0; if (!shown || topFg != lastFg) for (HWND h : { dock.s.h, stat.s.h }) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); topFg = lastFg; }
@@ -683,6 +737,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
         if (statInk != (stat.s.dark.t > .5f)) syncStat(); if (btWait && panel.open && panel.key == QUICK) { if (t >= btAt) { btAt = t + 1.5f; panel.refresh(); } wakeAt(btAt); }
         if (brightAt > 0) { if (t >= brightAt) { brightAt = 0; if (!testing) bright.refresh(); } else wakeAt(brightAt); }
         panel.frame(t, dt); dock.frame(t, dt); stat.frame(t, dt); tip.frame(t, dt); peek.frame(t, dt);
+        if (dock.s.fed || stat.s.fed) { dock.s.fed = stat.s.fed = false; meter(t); if (rtGo) lastAct = t; } if (rtGo && moving.load()) lastAct = t; if (calm && t - lastAct < 1) { calm = false; efficiency(false); }      // em tempo real nao fica nos nucleos economicos
         if (!shown) { shown = true; for (HWND h : { dock.s.h, stat.s.h }) ShowWindow(h, SW_SHOWNOACTIVATE); }      // volta ja desenhada, sem piscar
         bool act = dock.busy() | stat.busy() | tip.busy() | panel.busy() | peek.busy(); if (panel.open) wakeAt(t + .1f); auto until = [&](ULONGLONG a) { if (a) wakeAt(t + (a > n ? (float)(a - n) / 1000 : 0)); }; until(refreshAt); until(pinAt); until(fullAt);
         if (act) { if (calm) { calm = false; efficiency(false); } lastAct = t; pace(t); }

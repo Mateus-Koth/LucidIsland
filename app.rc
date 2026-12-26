@@ -2,13 +2,13 @@
 1 ICON "ilhas.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 1,8,1,0
-PRODUCTVERSION 1,8,1,0
+FILEVERSION 1,9,0,0
+PRODUCTVERSION 1,9,0,0
 BEGIN
  BLOCK "StringFileInfo" BEGIN BLOCK "041604B0" BEGIN
   VALUE "FileDescription", "Ilhas"
   VALUE "ProductName", "Ilhas"
-  VALUE "FileVersion", "1.8.1"
+  VALUE "FileVersion", "1.9.0"
   VALUE "OriginalFilename", "Ilhas.exe"
  END END
  BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x416, 0x4B0 END

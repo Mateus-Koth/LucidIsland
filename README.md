@@ -97,9 +97,12 @@ O Ilhas percebe o que está na tela e gasta só o necessário.
 
 | Situação | O que ele faz |
 | --- | --- |
-| Uso normal | Redesenha só quando algo muda atrás do vidro |
-| Jogo em janela, com o Modo leve | Congela o vidro e limita as animações a 60 quadros por segundo |
+| Uso normal | Redesenha só quando algo muda atrás do vidro, a uns 30 quadros por segundo |
+| Vidro em tempo real (opcional) | Acompanha as janelas que passam por trás da barra, na velocidade que você escolher, até o máximo da tela |
+| Jogo em janela, ou com o Modo leve ligado | Congela o vidro e limita as animações a 60 quadros por segundo |
 | Jogo em tela cheia | Some, para de desenhar e devolve memória |
+
+O tempo real fica na aba **Sistema** e vem desligado. Ele só trabalha enquanto algo se mexe atrás da barra, e pode pausar sozinho quando o computador está na bateria.
 
 Nos testes, com um programa em tela cheia, ele usou menos de 10 ms de processador em 10 segundos e cerca de 50 MB de memória. A medição foi feita em Wine, então o seu número pode variar.
 
@@ -192,6 +195,7 @@ flowchart LR
 | `peek.h` | Prévia das janelas |
 | `mix.h` | Saída de som e volume de cada app |
 | `bt.h` | Bluetooth |
+| `dup.h` | Captura pela placa de vídeo, usada no tempo real |
 | `sys.h` | Rede, volume, brilho e bateria |
 | `apps.h`, `tray.h` | Apps fixados, janelas abertas e bandeja |
 | `text.h`, `icons.h`, `common.h` | Textos, desenhos e funções comuns |

@@ -59,7 +59,10 @@ struct Ui {
             else { close_(); y += 8; add(NOTE, L"Troque de estilo sozinho pelo hor\u00E1rio, ou siga a cor do papel de parede.", 26); }
         } else {
             open_(); Ctl& a = add(TOGGLE, L"Abrir ao iniciar o Windows", 60); a.note = L"Arquivo: " + myPath(); a.on = autostart(); a.fn = [this] { if (!setAutostart(!autostart())) say(L"O Windows n\u00E3o deixou gravar essa op\u00E7\u00E3o"); };
-            tg(L"Modo leve", L"Para jogos em janela. Em tela cheia o app j\u00E1 pausa sozinho.", &Cfg::lite, false); tg(L"Aparecer em capturas de tela", L"O vidro passa a usar s\u00F3 o papel de parede como fundo.", &Cfg::shots, false, [] { applyShots(); }); close_();
+            tg(L"Aparecer em capturas de tela", L"O vidro passa a usar s\u00F3 o papel de parede como fundo.", &Cfg::shots, false, [] { if (cfg.shots > .5f) cfg.rt = 0; applyShots(); rtSync(); }); close_();
+            head(L"Desempenho"); open_(); { Ctl& r = add(TOGGLE, L"Vidro em tempo real", 60); r.note = L"Acompanha as janelas que passam por tr\u00E1s da barra. Usa mais o computador."; r.on = cfg.rt > .5f; r.fn = [] { if (live) setRt(cfg.rt < .5f); }; }
+            if (cfg.rt > .5f) { sl(L"Quadros por segundo", &Cfg::rtFps, 6, false); c.back().hi = (float)std::max(hertz, 31); tg(L"Economizar na bateria", L"O tempo real s\u00F3 funciona com o computador na tomada.", &Cfg::rtBat, false, [] { rtSync(); }); }
+            tg(L"Modo leve", L"Para jogos em janela. Em tela cheia o app j\u00E1 pausa sozinho.", &Cfg::lite, false, [] { if (cfg.lite > .5f) cfg.rt = 0; slowAt = 0; rtSync(); }); close_(); y += 8; { Ctl& n = add(NOTE, L"", 26); n.id = 77; }
             y += 16; btn(L"Restaurar padr\u00E3o", [this] { Cfg d; swap(d); applyShots(); say(L"Ajustes restaurados"); }, 0, 150);
         }
         for (auto& k : c) if (k.t == BTN) { y = std::max(y, k.y + k.h); } full = y + 24; if (focus >= (int)c.size()) focus = -1;
@@ -86,7 +89,7 @@ struct Ui {
         for (size_t i = 0; i < t.px.size(); i++) { uint32_t o = g.out[i], b = (int)(i / w) < g.y0 || !(o >> 24) ? g.raw[i] : 0, ia = 255 - (o >> 24), r = 0xFF000000; if (!b) b = g.raw[i]; for (int q = 0; q < 24; q += 8) r |= std::min((o >> q & 255) + (b >> q & 255) * ia / 255, 255u) << q; t.px[i] = r; }
         return t;
     }
-    static wstring fmt(const Ctl& k, float v) { if (k.unit == 5) { wchar_t b[16]; swprintf(b, 16, L"%d:%02d", (int)v, (int)std::lround((v - (int)v) * 60)); return b; } if (k.unit == 4) { wchar_t b[16]; swprintf(b, 16, L"%.2f s", (double)v); for (auto& c : b) if (c == L'.') c = L','; return b; } if (k.unit == 1) return std::to_wstring((int)std::lround(v)) + L" px"; if (k.unit == 2) { wchar_t b[24]; swprintf(b, 24, L"%d%%", (int)std::lround(v * 100)); return b; } float q = k.unit == 3 ? v / k.hi : (k.hi > 1.01f ? v : (v - k.lo) / (k.hi - k.lo)); return std::to_wstring((int)std::lround(q * 100)) + L"%"; }
+    static wstring fmt(const Ctl& k, float v) { if (k.unit == 6) return std::to_wstring((int)std::lround(std::min(v, k.hi))) + L" fps"; if (k.unit == 5) { wchar_t b[16]; swprintf(b, 16, L"%d:%02d", (int)v, (int)std::lround((v - (int)v) * 60)); return b; } if (k.unit == 4) { wchar_t b[16]; swprintf(b, 16, L"%.2f s", (double)v); for (auto& c : b) if (c == L'.') c = L','; return b; } if (k.unit == 1) return std::to_wstring((int)std::lround(v)) + L" px"; if (k.unit == 2) { wchar_t b[24]; swprintf(b, 24, L"%d%%", (int)std::lround(v * 100)); return b; } float q = k.unit == 3 ? v / k.hi : (k.hi > 1.01f ? v : (v - k.lo) / (k.hi - k.lo)); return std::to_wstring((int)std::lround(q * 100)) + L"%"; }
     // ---- desenho ----
     struct Track { float x, w; }; Track track(const Ctl& k) const { return { k.x + 214, k.w - 214 - 78 }; }
     // texto por cima de tudo, com ClearType; os ja desenhados ficam guardados enquanto a janela esta aberta
@@ -103,11 +106,11 @@ struct Ui {
         float VW = W / Z, VH = H / Z; fill(p.bg, SW, 0, VW - SW + 20, VH + 20, 12);
         for (int i = 0; i < NT; i++) { float ty = 14 + i * 40.f; bool on = i == tab, hv = hot == -10 - i; if (on || hv) fill(on ? p.card : p.hover, 10, ty, SW - 20, 36, 8); if (on) fill(p.accent, 10, ty + 10, 3, 16, 1.5f); tx(tabName(i), 14, on, on ? p.text : p.dim, 24, ty, SW - 40, 36); if (keys && focus == -10 - i) ring(p.accent, 10, ty, SW - 20, 36, 8, 2); }
         { bool hv = hot == QUIT; float qy = VH - 80; fill(hv ? p.accent : p.card, 10, qy, SW - 20, 36, 8); tx(L"Fechar o Ilhas", 13.5f, false, hv ? p.onAccent : p.text, 10, qy, SW - 20, 36, 1); if (keys && focus == QUIT) ring(p.accent, 10, qy, SW - 20, 36, 8, 2); }
-        tx(statusT > secs() ? status : L"Ilhas 1.8.1", 12, false, p.dim, 24, VH - 36, SW - 34, 24);
+        tx(statusT > secs() ? status : L"Ilhas 1.9", 12, false, p.dim, 24, VH - 36, SW - 34, 24);
         g.SetClip(RectF(SW, 0, VW - SW, VH)); g.TranslateTransform(SW + PAD, 22 - scroll); ox = SW + PAD; oy = 22 - scroll; body = true; int row = -1;
         for (size_t i = 0; i < c.size(); i++) {
             Ctl& k = c[i]; if (k.y + k.h - scroll < -40 || k.y - scroll > VH) continue; bool hv = hot == (int)i || drag == (int)i, inG = row >= 0 && k.y < c[row].y + c[row].h; float x = k.x, y = k.y, w = k.w, h = k.h; if (inG && k.t != GROUP) { x += 16; w -= 32; if (k.y > c[row].y + 6) { SolidBrush b(p.line); g.FillRectangle(&b, x, y, w, 1.f); } }
-            if (k.t == TITLE) tx(k.label, 26, true, p.text, x, y, w, 36); else if (k.t == HEAD) tx(k.label, 14, true, p.text, x, y, w, 22); else if (k.t == NOTE) tx(k.label, 13, false, p.dim, x, y, w, 18);
+            if (k.t == TITLE) tx(k.label, 26, true, p.text, x, y, w, 36); else if (k.t == HEAD) tx(k.label, 14, true, p.text, x, y, w, 22); else if (k.t == NOTE) tx(k.id == 77 ? rtNote() : k.label, 13, false, p.dim, x, y, w, 18);
             else if (k.t == GROUP) { row = (int)i; fill(p.card, x, y, w, h, 10); if (!p.dark) ring(p.line, x, y, w, h, 10, 1); }
             else if (k.t == SLIDER || k.t == HUE) {
                 tx(k.label, 14, false, p.text, x, y, 180, h); auto t = track(k); float v = std::clamp((cfg.*k.v - k.lo) / (k.hi - k.lo), 0.f, 1.f), cy = y + h / 2, kx = t.x + 8 + v * (t.w - 16);
@@ -141,7 +144,7 @@ struct Ui {
     void redraw() { InvalidateRect(h, 0, FALSE); }
     int hit(float x, float y) const { if (x < SW) { float VH = H / Z; if (x > 10 && x < SW - 10 && y >= VH - 80 && y < VH - 44) return QUIT; int i = (int)std::floor((y - 14) / 40); return i >= 0 && i < NT && x > 10 && x < SW - 10 && y - 14 - i * 40 < 36 ? -10 - i : -1; } x -= SW + PAD; y += scroll - 22; for (size_t i = 0; i < c.size(); i++) { auto& k = c[i]; if (k.focusable() && x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) return (int)i; } return -1; }
     void go(int t) { tab = t; scroll = 0; hot = -1; build(); redraw(); }
-    void setSlider(Ctl k, float v, bool done) { v = std::clamp(v, k.lo, k.hi); if (k.unit == 1) v = std::round(v); if (k.unit == 5) v = std::round(v * 2) / 2; cfg.*k.v = v; if (k.t == HUE) { if (cfg.aut > 1.5f) cfg.aut = 0; cfg.color = 8; if (cfg.transp > .66f) cfg.transp = .66f; } apply(k.geo); if (k.demo) demoHover(); if (done) { if (k.unit == 5) autoTick(false); commit(); } redraw(); }
+    void setSlider(Ctl k, float v, bool done) { v = std::clamp(v, k.lo, k.hi); if (k.unit == 1) v = std::round(v); if (k.unit == 6) { v = v > k.hi - 3 ? 500 : std::round(v / 5) * 5; } if (k.unit == 5) v = std::round(v * 2) / 2; cfg.*k.v = v; if (k.t == HUE) { if (cfg.aut > 1.5f) cfg.aut = 0; cfg.color = 8; if (cfg.transp > .66f) cfg.transp = .66f; } apply(k.geo); if (k.demo) demoHover(); if (done) { if (k.unit == 5) autoTick(false); commit(); } redraw(); }
     void at(int i, float mx, bool done) { auto t = track(c[i]); setSlider(c[i], c[i].lo + std::clamp((mx - SW - PAD - t.x - 8) / (t.w - 16), 0.f, 1.f) * (c[i].hi - c[i].lo), done); }
     void press(int i, float mx, float my) {
         if (i == QUIT) { quitting = true; return; } if (i <= -10) { go(-10 - i); return; } if (i < 0) return; Ctl k = c[i]; float x = mx - SW - PAD, yy = my + scroll - 22;
@@ -160,7 +163,7 @@ struct Ui {
             if (focus == QUIT) { if (v == VK_RETURN || v == VK_SPACE) quitting = true; }
             else if (focus <= -10) { int d = v == VK_DOWN ? 1 : v == VK_UP ? -1 : 0; if (d) { int t = std::clamp(tab + d, 0, NT - 1); focus = -10 - t; go(t); } else if (v == VK_RETURN || v == VK_SPACE) go(-10 - focus); }
             else { Ctl k = c[focus]; int d = v == VK_RIGHT || v == VK_UP ? 1 : v == VK_LEFT || v == VK_DOWN ? -1 : 0;
-                if ((k.t == SLIDER || k.t == HUE) && d) setSlider(k, cfg.*k.v + d * (k.unit == 1 ? 1 : (k.hi - k.lo) / 40), true); else if (k.t == PICK && d) { k.pick(d); build(); } else if (k.t == SEG && d) { k.pick(std::clamp(k.cur() + d, 0, (int)k.opts.size() - 1)); build(); } else if (k.t == SWATCH && d) { color(std::clamp((int)std::min(cfg.color, 7.f) + d, 0, 7)); build(); } else if ((v == VK_RETURN || v == VK_SPACE) && k.fn) { k.fn(); build(); } }
+                if ((k.t == SLIDER || k.t == HUE) && d) setSlider(k, std::min(cfg.*k.v, k.hi) + d * (k.unit == 1 ? 1 : k.unit == 6 ? 5 : (k.hi - k.lo) / 40), true); else if (k.t == PICK && d) { k.pick(d); build(); } else if (k.t == SEG && d) { k.pick(std::clamp(k.cur() + d, 0, (int)k.opts.size() - 1)); build(); } else if (k.t == SWATCH && d) { color(std::clamp((int)std::min(cfg.color, 7.f) + d, 0, 7)); build(); } else if ((v == VK_RETURN || v == VK_SPACE) && k.fn) { k.fn(); build(); } }
         }
         redraw();
     }
@@ -203,6 +206,8 @@ LRESULT CALLBACK Ui::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CAPTURECHANGED: if (u.drag >= 0) { u.drag = -1; commit(); u.build(); u.redraw(); } return 0;
     case WM_MOUSEWHEEL: u.scroll -= GET_WHEEL_DELTA_WPARAM(w) / 120.f * 56; u.clampScroll(); u.hot = -1; u.redraw(); return 0;
     case WM_KEYDOWN: u.key(w); return 0;
+    case WM_ENTERSIZEMOVE: inMove = true; moving = h; boost(); return 0;
+    case WM_EXITSIZEMOVE: inMove = false; moving = (HWND)0; boost(); u.redraw(); return 0;
     case WM_ACTIVATE: slowAt = 0; refreshAt = now() + 40; break;
     case WM_DESTROY: u.closed(); return 0;
     }
