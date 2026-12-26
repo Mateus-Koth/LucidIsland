@@ -5,6 +5,7 @@ struct Cfg {
     float round = 1, height = 48, margin = 8, side = 12, gap = 16, icon = 28;                             // forma (dip)
     float zoom = 1.8f, reach = 1, speed = 1, lens = 1, light = 1, names = 1;                              // mouse
     float align = 1, start = 1, chev = 1, net = 1, vol = 1, bat = 1, date = 1, logo = 1, shots = 0, lite = 0;       // itens e sistema
+    float lang = 0;                            // idioma: 0 o do Windows, 1 portugues, 2 ingles, 3 frances
     float rt = 0, rtFps = 500, rtBat = 1, rtBack = 0;      // vidro em tempo real: ligado, quadros por segundo (500 = o maximo da tela) e so na tomada
     float peek = 1, peekSize = 1, peekWait = .35f, outs = 1, mix = 1;                                    // previa das janelas e painel de som
     float aut = 0, autoBy = 0, dayAt = 7, nightAt = 18.5f, dayP = 200, nightP = 5, tint = .6f, autoLast = -1;   // estilo automatico: 0 desligado, 1 dia e noite, 2 papel de parede
@@ -17,7 +18,7 @@ static const Field FIELDS[] = {
     { L"lateral", &Cfg::side, 4, 80, LOOK }, { L"espaco", &Cfg::gap, 6, 30, LOOK }, { L"icone", &Cfg::icon, 18, 44, LOOK }, { L"ampliacao", &Cfg::zoom, 1, 3, LOOK }, { L"alcance", &Cfg::reach, .3f, 2, LOOK },
     { L"velocidade", &Cfg::speed, .5f, 2, LOOK }, { L"lente", &Cfg::lens, 0, 1, LOOK }, { L"luz", &Cfg::light, 0, 1, LOOK }, { L"nomes", &Cfg::names, 0, 1, MINE }, { L"posicao", &Cfg::align, 0, 1, MINE },
     { L"iniciar", &Cfg::start, 0, 1, MINE }, { L"seta", &Cfg::chev, 0, 1, MINE }, { L"rede", &Cfg::net, 0, 1, MINE }, { L"volume", &Cfg::vol, 0, 1, MINE }, { L"bateria", &Cfg::bat, 0, 1, MINE }, { L"data", &Cfg::date, 0, 1, MINE }, { L"logotipo", &Cfg::logo, 0, 1, MINE },
-    { L"capturas", &Cfg::shots, 0, 1, SYSTEM }, { L"leve", &Cfg::lite, 0, 1, SYSTEM }, { L"tempo_real", &Cfg::rt, 0, 1, SYSTEM }, { L"tempo_real_fps", &Cfg::rtFps, 30, 500, SYSTEM }, { L"tempo_real_tomada", &Cfg::rtBat, 0, 1, SYSTEM }, { L"tempo_real_volta", &Cfg::rtBack, 0, 1, SYSTEM },
+    { L"capturas", &Cfg::shots, 0, 1, SYSTEM }, { L"leve", &Cfg::lite, 0, 1, SYSTEM }, { L"idioma", &Cfg::lang, 0, 3, SYSTEM }, { L"tempo_real", &Cfg::rt, 0, 1, SYSTEM }, { L"tempo_real_fps", &Cfg::rtFps, 30, 500, SYSTEM }, { L"tempo_real_tomada", &Cfg::rtBat, 0, 1, SYSTEM }, { L"tempo_real_volta", &Cfg::rtBack, 0, 1, SYSTEM },
     { L"previa", &Cfg::peek, 0, 1, SYSTEM }, { L"previa_tamanho", &Cfg::peekSize, .7f, 1.6f, SYSTEM }, { L"previa_espera", &Cfg::peekWait, .1f, 1, SYSTEM }, { L"som_saida", &Cfg::outs, 0, 1, SYSTEM }, { L"som_apps", &Cfg::mix, 0, 1, SYSTEM },
     { L"auto", &Cfg::aut, 0, 2, SYSTEM }, { L"auto_por", &Cfg::autoBy, 0, 1, SYSTEM }, { L"auto_dia", &Cfg::dayAt, 0, 23.5f, SYSTEM }, { L"auto_noite", &Cfg::nightAt, 0, 23.5f, SYSTEM }, { L"auto_estilo_dia", &Cfg::dayP, 0, 200, SYSTEM }, { L"auto_estilo_noite", &Cfg::nightP, 0, 200, SYSTEM }, { L"auto_cor", &Cfg::tint, 0, 1, SYSTEM }, { L"auto_ultimo", &Cfg::autoLast, -1, 1, SYSTEM } };
 struct Preset { const wchar_t* name; void (*f)(Cfg&); };

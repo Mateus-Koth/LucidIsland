@@ -1,211 +1,214 @@
 <div align="center">
 
-<img src="docs/icone.png" width="96" alt="Ícone do Ilhas">
+<img src="docs/icon.png" width="96" alt="LucidIsland icon">
 
-# Ilhas
+# LucidIsland
 
-**A barra de tarefas do Windows 11 em duas ilhas de vidro.**
+**The Windows 11 taskbar as two islands of glass.**
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-2f7df6?style=flat-square)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-6a5cf5?style=flat-square)
-![Um arquivo de 1,4 MB](https://img.shields.io/badge/um_arquivo-1%2C4_MB-a35bf0?style=flat-square)
-![Sem instalação](https://img.shields.io/badge/instala%C3%A7%C3%A3o-nenhuma-e0569b?style=flat-square)
+![Single 1.5 MB file](https://img.shields.io/badge/single_file-1.5_MB-a35bf0?style=flat-square)
+![No installer](https://img.shields.io/badge/installer-none-e0569b?style=flat-square)
 
-[**Baixar**](../../releases/latest) · [Recursos](#recursos) · [Atalhos](#atalhos-do-mouse) · [Dúvidas](#dúvidas) · [Compilar](#compilar)
+[**Download**](../../releases/latest) · [Features](#features) · [Mouse shortcuts](#mouse-shortcuts) · [FAQ](#faq) · [Security](SECURITY.md) · [Build](#build)
 
-<img src="docs/demo.gif" width="100%" alt="O mouse passa pelos ícones da ilha, que crescem. Aparecem as miniaturas das janelas abertas. Depois o painel de volume abre e a saída de som é trocada.">
+<img src="docs/demo.gif" width="100%" alt="The mouse moves over the icons on the island and they grow. Thumbnails of the open windows appear. Then the volume panel opens and the sound output is switched.">
 
 </div>
 
-O Ilhas coloca duas ilhas flutuantes no lugar da barra de tarefas. A do meio tem os seus apps. A da direita tem a bandeja, a rede, o volume, a bateria, a hora e a data. O vidro distorce e desfoca o que está atrás dele de verdade, e muda junto com o fundo.
+LucidIsland puts two floating islands where your taskbar used to be. The one in the middle holds your apps. The one on the right holds the tray, network, volume, battery, time and date. The glass really bends and blurs whatever is behind it, and changes along with it.
 
-A barra original não é modificada, só fica escondida. Fechou o Ilhas, ela volta.
+Your original taskbar is never modified, only hidden. Close LucidIsland and it comes back.
 
-## Baixar
+## Download
 
-1. Pegue o `.exe` na [versão mais recente](../../releases/latest).
-2. Abra. Não tem instalador e não pede administrador.
-3. Clique com o botão direito na ilha da direita e escolha **Personalizar…**
+1. Get the `.exe` from the [latest release](../../releases/latest).
+2. Open it. There is no installer and it does not ask for administrator rights.
+3. Right-click the island on the right and choose **Customize…**
 
-Para abrir junto com o Windows, ligue **Abrir ao iniciar o Windows** nesse mesmo menu.
+To open it together with Windows, turn on **Start with Windows** in that same menu.
 
 > [!NOTE]
-> O programa não tem assinatura digital, então o Windows pode avisar que não o conhece. Se preferir, [compile você mesmo](#compilar).
+> The app is not digitally signed, so Windows may say it does not recognize it. You can [check that your download is genuine](SECURITY.md#checking-your-download) or [build it yourself](#build).
 
-## Recursos
+## Features
 
-### Janelas ao vivo
+### Live window previews
 
-Passe o mouse em um app aberto e veja as janelas dele antes de escolher. Clique em uma para ir até ela, ou no × para fechar.
+Hover over an open app and see its windows before you pick one. Click a window to go to it, or the × to close it.
 
-<img src="docs/previas.png" width="100%" alt="Três janelas do navegador em miniatura, acima da ilha de apps">
+<img src="docs/previews.png" width="100%" alt="Thumbnails of three browser windows above the app island">
 
-### Tudo em um painel
-
-<table>
-<tr>
-<td width="50%"><img src="docs/painel.png" alt="Painel com rede, Bluetooth, aparelhos, volume, brilho e bateria"></td>
-<td width="50%"><img src="docs/som.png" alt="Página de som com três saídas e o volume de cada app"></td>
-</tr>
-<tr>
-<td valign="top"><b>Painel rápido.</b> Rede, Bluetooth com a bateria dos aparelhos, volume, brilho e bateria. Um clique conecta o fone.</td>
-<td valign="top"><b>Som.</b> Troque entre caixa, fone e TV, e ajuste o volume de cada app separado. Clique no ícone do app para deixar mudo.</td>
-</tr>
-</table>
-
-### Oito estilos prontos
+### Everything in one panel
 
 <table>
 <tr>
-<td align="center" width="50%"><img src="docs/estilo-vidro-liquido.png" alt=""><br>Vidro líquido</td>
-<td align="center" width="50%"><img src="docs/estilo-retangular.png" alt=""><br>Retangular</td>
+<td width="50%"><img src="docs/quick-panel.png" alt="Panel with network, Bluetooth, devices, volume, brightness and battery"></td>
+<td width="50%"><img src="docs/sound.png" alt="Sound page with three outputs and the volume of each app"></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/estilo-dock-grande.png" alt=""><br>Dock grande</td>
-<td align="center"><img src="docs/estilo-cristal.png" alt=""><br>Cristal</td>
-</tr>
-<tr>
-<td align="center"><img src="docs/estilo-fosco.png" alt=""><br>Fosco</td>
-<td align="center"><img src="docs/estilo-noite.png" alt=""><br>Noite</td>
-</tr>
-<tr>
-<td align="center"><img src="docs/estilo-aurora.png" alt=""><br>Aurora</td>
-<td align="center"><img src="docs/estilo-compacto.png" alt=""><br>Compacto</td>
+<td valign="top"><b>Quick panel.</b> Network, Bluetooth with the battery level of your devices, volume, brightness and battery. One click connects your headphones.</td>
+<td valign="top"><b>Sound.</b> Switch between speakers, headphones and TV, and set the volume of each app separately. Click an app's icon to mute it.</td>
 </tr>
 </table>
 
-### Do seu jeito
+### Eight ready-made styles
 
 <table>
 <tr>
-<td width="50%"><img src="docs/ajustes-vidro.png" alt="Aba Vidro e cor, com transparência, desfoque, refração, brilho, sombra e cores"></td>
-<td width="50%"><img src="docs/ajustes-automatico.png" alt="Aba Automático, com um estilo para o dia e outro para a noite"></td>
+<td align="center" width="50%"><img src="docs/style-liquid-glass.png" alt=""><br>Liquid glass</td>
+<td align="center" width="50%"><img src="docs/style-rectangular.png" alt=""><br>Rectangular</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/style-large-dock.png" alt=""><br>Large dock</td>
+<td align="center"><img src="docs/style-crystal.png" alt=""><br>Crystal</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/style-frosted.png" alt=""><br>Frosted</td>
+<td align="center"><img src="docs/style-night.png" alt=""><br>Night</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/style-aurora.png" alt=""><br>Aurora</td>
+<td align="center"><img src="docs/style-compact.png" alt=""><br>Compact</td>
 </tr>
 </table>
 
-- **Vidro:** transparência, desfoque, refração, brilho da borda, sombra e cor.
-- **Ícones:** tamanho, espaço e quanto crescem com o mouse, até 300%.
-- **Itens:** mostre só o que você usa em cada ilha.
-- **Predefinições:** guarde até 8 estilos seus. Dá para exportar em um arquivo `.ilhas` e mandar para um amigo.
-- **Automático:** um estilo para o dia e outro para a noite, ou o vidro na cor do papel de parede.
+### Make it yours
 
-Tudo muda na hora e fica salvo.
+<table>
+<tr>
+<td width="50%"><img src="docs/settings-glass.png" alt="Glass and color tab, with transparency, blur, refraction, edge shine, shadow and colors"></td>
+<td width="50%"><img src="docs/settings-automatic.png" alt="Automatic tab, with one style for the day and another for the night"></td>
+</tr>
+</table>
 
-### Feito para jogar
+- **Glass:** transparency, blur, refraction, edge shine, shadow and color.
+- **Icons:** size, spacing and how much they grow under the mouse, up to 300%.
+- **Items:** show only what you use on each island.
+- **Presets:** save up to 8 looks of your own. You can export one to a `.lucid` file and send it to a friend.
+- **Automatic:** one style for the day and another for the night, or glass that takes the color of your wallpaper.
+- **Languages:** English, Portuguese and French. It starts in the language of your Windows, and you can change it at any time.
 
-O Ilhas percebe o que está na tela e gasta só o necessário.
+Every change shows up right away and is saved.
 
-| Situação | O que ele faz |
+### Made for gaming
+
+LucidIsland notices what is on your screen and uses only what it needs.
+
+<img src="docs/settings-system.png" width="100%" alt="System tab, with the language, real-time glass, frames per second, battery saving and Lite mode">
+
+| Situation | What it does |
 | --- | --- |
-| Uso normal | Redesenha só quando algo muda atrás do vidro, a uns 30 quadros por segundo |
-| Vidro em tempo real (opcional) | Acompanha as janelas que passam por trás da barra, na velocidade que você escolher, até o máximo da tela |
-| Jogo em janela, ou com o Modo leve ligado | Congela o vidro e limita as animações a 60 quadros por segundo |
-| Jogo em tela cheia | Some, para de desenhar e devolve memória |
+| Normal use | Redraws only when something changes behind the glass, at about 30 frames per second |
+| Real-time glass (optional) | Follows the windows that pass behind the bar at the speed you choose, up to your display's maximum |
+| Windowed game, or Lite mode turned on | Freezes the glass and limits animations to 60 frames per second |
+| Full-screen game | Disappears, stops drawing and gives memory back |
 
-O tempo real fica na aba **Sistema** e vem desligado. Ele só trabalha enquanto algo se mexe atrás da barra, e pode pausar sozinho quando o computador está na bateria.
+Real-time glass is in the **System** tab and starts turned off. It only works while something is moving behind the bar, and it can pause by itself when your laptop is on battery.
 
-Nos testes, com um programa em tela cheia, ele usou menos de 10 ms de processador em 10 segundos e cerca de 50 MB de memória. A medição foi feita em Wine, então o seu número pode variar.
+In our tests, with a full-screen program open, it used less than 10 ms of processor time in 10 seconds and about 50 MB of memory. This was measured on Wine, so your numbers may differ.
 
-## Atalhos do mouse
+## Mouse shortcuts
 
-| Onde | Ação | Resultado |
+| Where | Action | Result |
 | --- | --- | --- |
-| App | Clique | Abre, traz para a frente ou minimiza |
-| App | Clique do meio, ou <kbd>Shift</kbd> + clique | Abre outra janela |
-| App | Botão direito | Lista as janelas, abre outra ou fecha |
-| Miniatura | Clique do meio | Fecha a janela |
-| Volume | Clique do meio | Liga ou desliga o mudo |
-| Hora | Clique | Abre as notificações do Windows |
-| Ilha da direita | Botão direito | Abre o menu do Ilhas |
+| App | Click | Opens it, brings it to the front or minimizes it |
+| App | Middle click, or <kbd>Shift</kbd> + click | Opens another window |
+| App | Right click | Lists its windows, opens another one or closes them |
+| Thumbnail | Middle click | Closes the window |
+| Volume | Middle click | Mutes or unmutes |
+| Time | Click | Opens Windows notifications |
+| Right island | Right click | Opens the LucidIsland menu |
 
-## Dúvidas
+## FAQ
 
 <details>
-<summary><b>Como eu fecho?</b></summary>
+<summary><b>How do I close it?</b></summary>
 <br>
 
-Botão direito na ilha da direita e **Fechar o Ilhas**. A barra do Windows volta na hora. Se o Ilhas travar ou for encerrado à força, um vigia bem leve traz a barra de volta.
+Right-click the island on the right and choose **Quit LucidIsland**. The Windows taskbar comes back right away. If LucidIsland crashes or is forced to close, a tiny watchdog process brings the taskbar back.
 
 </details>
 
 <details>
-<summary><b>Como eu removo de vez?</b></summary>
+<summary><b>How do I remove it completely?</b></summary>
 <br>
 
-Desligue **Abrir ao iniciar o Windows**, feche o Ilhas e apague o `.exe`. Os ajustes ficam na pasta `%APPDATA%\Ilhas`, que você também pode apagar.
+Turn off **Start with Windows**, quit LucidIsland and delete the `.exe`. Your settings are in `%APPDATA%\LucidIsland`, and you can delete that folder too. If you used a version from when the app was called Ilhas, there is also an old copy in `%APPDATA%\Ilhas`.
 
 </details>
 
 <details>
-<summary><b>Por que as ilhas não aparecem nos meus prints?</b></summary>
+<summary><b>Why don't the islands show up in my screenshots?</b></summary>
 <br>
 
-O vidro precisa enxergar o que está atrás dele, e para isso as ilhas ficam fora de qualquer captura de tela. Se quiser que apareçam, ligue **Aparecer em capturas de tela** na aba Sistema. O vidro passa a usar só o papel de parede como fundo.
+The glass needs to see what is behind it, so the islands are left out of every screen capture. If you want them to appear, turn on **Show in screenshots** in the System tab. The glass will then use only your wallpaper as its background.
 
 </details>
 
 <details>
-<summary><b>Ele envia algum dado meu?</b></summary>
+<summary><b>Does it send any of my data?</b></summary>
 <br>
 
-Não. O Ilhas não acessa a internet. Os ajustes ficam só no seu computador.
+No. LucidIsland does not connect to the internet. Your settings stay on your computer.
 
 </details>
 
 <details>
-<summary><b>O que ele ainda não faz?</b></summary>
+<summary><b>What can't it do yet?</b></summary>
 <br>
 
-- Aparece só no monitor principal e na parte de baixo da tela.
-- A interface está só em português.
-- A troca da saída de som usa uma parte interna do Windows, sem documentação oficial. Uma atualização do sistema pode quebrar essa função.
+- It only appears on the main display, at the bottom of the screen.
+- Switching the sound output relies on an internal part of Windows that has no official documentation. A Windows update could break it.
 
 </details>
 
-## Compilar
+## Build
 
-No Linux ou no WSL:
+On Linux or WSL:
 
 ```sh
 sudo apt install g++-mingw-w64-x86-64
-sh compilar.sh
+sh build.sh
 ```
 
-Sai um único `Ilhas.exe`, sem nenhuma DLL extra.
+You get a single `LucidIsland.exe` with no extra DLLs. The build is reproducible: the same source and the same compiler version always give the same file.
 
-### Por dentro
+### How it works
 
-É C++17 com a API do Windows, sem framework. O vidro é calculado no processador, só na área das ilhas:
+It is C++17 on top of the Windows API, with no framework. The glass is computed on the CPU, only for the area of the islands:
 
 ```mermaid
 flowchart LR
-    A[Fundo atrás da ilha] --> B[Desfoque] --> C[Refração na borda] --> D[Cor, brilho e sombra] --> E[Ícones e textos] --> F[Tela]
+    A[Background behind the island] --> B[Blur] --> C[Edge refraction] --> D[Color, shine and shadow] --> E[Icons and text] --> F[Screen]
 ```
 
 <details>
-<summary><b>O que tem em cada arquivo</b></summary>
+<summary><b>What each file does</b></summary>
 <br>
 
-| Arquivo | Conteúdo |
+| File | Contents |
 | --- | --- |
-| `main.cpp` | Ilhas, painéis, estilo automático e laço principal |
-| `glass.cpp`, `glass.h` | Motor do vidro |
-| `ui.h` | Janela de personalização |
-| `cfg.h` | Ajustes e estilos prontos |
-| `peek.h` | Prévia das janelas |
-| `mix.h` | Saída de som e volume de cada app |
+| `main.cpp` | Islands, panels, automatic style and main loop |
+| `glass.cpp`, `glass.h` | Glass engine |
+| `ui.h` | Settings window |
+| `lang.h` | Text in every language |
+| `cfg.h` | Settings and ready-made styles |
+| `peek.h` | Window previews |
+| `mix.h` | Sound output and per-app volume |
 | `bt.h` | Bluetooth |
-| `dup.h` | Captura pela placa de vídeo, usada no tempo real |
-| `sys.h` | Rede, volume, brilho e bateria |
-| `apps.h`, `tray.h` | Apps fixados, janelas abertas e bandeja |
-| `text.h`, `icons.h`, `common.h` | Textos, desenhos e funções comuns |
+| `dup.h` | GPU screen capture, used by real-time glass |
+| `sys.h` | Network, volume, brightness and battery |
+| `apps.h`, `tray.h` | Pinned apps, open windows and tray |
+| `text.h`, `icons.h`, `common.h` | Text, drawings and shared helpers |
 
 </details>
 
-## Encontrou um problema?
+## Found a problem?
 
-Abra uma [issue](../../issues) contando o que aconteceu, a sua versão do Windows e, se der, com uma foto da tela. Ideias também são bem-vindas.
+Open an [issue](../../issues) saying what happened and which Windows version you have, with a photo of the screen if you can. Ideas are welcome too. If the problem is about security, please [report it privately](SECURITY.md) instead.
 
 ---
 
-<sub>As imagens mostram o Ilhas rodando em Wine, com apps, janelas e aparelhos de exemplo. O cursor e o conteúdo das miniaturas foram colocados na montagem. Projeto independente, sem ligação com a Microsoft. Windows é marca da Microsoft.</sub>
+<sub>The images show LucidIsland running on Wine with sample apps, windows and devices. The cursor and the contents of the thumbnails were added in editing. This is an independent project, not affiliated with Microsoft. Windows is a trademark of Microsoft.</sub>

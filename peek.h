@@ -35,9 +35,9 @@ struct Peek {
         using namespace Gdiplus; int w = px(wide()), h = px(high()); Canvas m(w, h, S); m.g->ScaleTransform(S, S); txt = TextEngine::blank(w, h); ink = s.dark.t > .5f;
         for (int i = 0; i < n; i++) {
             float x = left(i); TX.draw(txt, names[i], 12.5f * S, i == 0 && n == 1, (x + 31) * S, 8 * S, (card() - 62) * S, 28 * S, 0, 1, ink); Pen q(Canvas::wh(i == hot && hotX ? 1 : .62f), 1.6f); q.SetStartCap(LineCapRound); q.SetEndCap(LineCapRound); float cx = x + card() - 17, cy = 22; m.g->DrawLine(&q, cx - 4, cy - 4, cx + 4, cy + 4); m.g->DrawLine(&q, cx + 4, cy - 4, cx - 4, cy + 4);
-            if (!live_[i]) { GraphicsPath p; roundPath(p, x + 7, 38, tw(), thh(), 7); SolidBrush b(Canvas::wh(.10f)); m.g->FillPath(&b, &p); if (IsIconic(wins[i])) TX.draw(txt, L"Minimizada", 12 * S, false, (x + 7) * S, (38 + thh() / 2 + 24) * S, tw() * S, 18 * S, 1, .8f, ink); }
+            if (!live_[i]) { GraphicsPath p; roundPath(p, x + 7, 38, tw(), thh(), 7); SolidBrush b(Canvas::wh(.10f)); m.g->FillPath(&b, &p); if (IsIconic(wins[i])) TX.draw(txt, TL(L"Minimizada"), 12 * S, false, (x + 7) * S, (38 + thh() / 2 + 24) * S, tw() * S, 18 * S, 1, .8f, ink); }
         }
-        if (extra) TX.draw(txt, L"mais " + std::to_wstring(extra), 13 * S, true, (left(n) + 2) * S, 0, 62 * S, h, 1, .9f, ink); mask = m.done();
+        if (extra) TX.draw(txt, TL(L"mais {}", extra), 13 * S, true, (left(n) + 2) * S, 0, 62 * S, h, 1, .9f, ink); mask = m.done();
     }
     void draw() {
         auto& g = s.g; float D = s.dark.x, ox = g.sx + (g.sw - px(wide())) / 2, a = std::clamp(1 - std::fabs(W.t - W.x) / (90 * S), 0.f, 1.f); g.begin(); g.light({ L.x, L.y, la.x }, D); if (hot >= 0 || ha.x > .01f) g.pill({ ox + hx.x, g.sy + g.sh / 2, card() * S, g.sh - 10 * S, ha.x, (6 + 10 * cfg.round) * S }, D);

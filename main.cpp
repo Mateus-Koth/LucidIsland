@@ -1,4 +1,5 @@
 #include "common.h"
+#include "lang.h"
 #include "icons.h"
 #include "sys.h"
 #include "apps.h"
@@ -11,7 +12,7 @@
 #include <commdlg.h>
 #include "cfg.h"
 
-static const wchar_t* APP = L"Ilhas";
+static const wchar_t *APP = L"LucidIsland", *OLD = L"Ilhas";      // OLD: nome ate a versao 1.9. As janelas e o mutex mantem o nome interno antigo para uma versao nova assumir o lugar da velha
 static HINSTANCE HI; static HWND ctrl; static ULONG_PTR gdip;
 static float S = 1; static RECT MON; static bool testing, live = false, quitting;
 static Apps apps; static SysMon mon_; static Bright bright; static Bluetooth bt; static Mixer mixer; static int page = 0; static bool btWait = false, statInk = false; static float btAt = 0; static const int QUICK = -30; static float brightAt = 0; static SysState sys; static Tray tray;
@@ -41,7 +42,8 @@ static void nap(float s) {   // espera curta e precisa sem acelerar o relogio do
 // ---------------- configuracao ----------------
 static Cfg cfg; static Style style;
 static const COLORREF COLORS[] = { 0, RGB(255,255,255), RGB(20,22,28), RGB(10,132,255), RGB(120,94,240), RGB(255,70,130), RGB(255,149,30), RGB(48,200,110) };
-static wstring iniPath() { static wstring p; if (p.empty()) { wchar_t b[MAX_PATH]; ExpandEnvironmentStringsW(L"%APPDATA%\\Ilhas", b, MAX_PATH); CreateDirectoryW(b, 0); p = wstring(b) + L"\\ilhas.ini"; } return p; }
+// primeira vez com o nome novo: traz os ajustes e as predefinicoes do Ilhas; a pasta antiga fica como copia
+static wstring iniPath() { static wstring p; if (p.empty()) { wchar_t b[MAX_PATH]; wchar_t o[MAX_PATH]; ExpandEnvironmentStringsW(L"%APPDATA%\\LucidIsland", b, MAX_PATH); ExpandEnvironmentStringsW(L"%APPDATA%\\Ilhas\\ilhas.ini", o, MAX_PATH); CreateDirectoryW(b, 0); p = wstring(b) + L"\\settings.ini"; CopyFileW(o, p.c_str(), TRUE); } return p; }
 static COLORREF hueColor(float h) { float x = std::fmod(h, 360.f) / 60; auto f = [&](float n) { float k = std::fmod(n + x, 6.f); return 1 - .78f * std::clamp(std::min(k, 4 - k), 0.f, 1.f); }; return RGB((int)(f(5) * 255), (int)(f(3) * 255), (int)(f(1) * 255)); }
 static COLORREF colorOf(const Cfg& c) { return (int)c.color == 8 ? hueColor(c.hue) : COLORS[(int)c.color]; }
 static Style styleOf(const Cfg& c) { Style s; s.blur = c.blur; s.refr = c.refr; s.rim = c.rim; s.shadow = c.shadow; s.opac = .9f * (1 - c.transp); s.neutral = c.color < .5f; COLORREF q = colorOf(c); s.r = GetRValue(q) / 255.f; s.g = GetGValue(q) / 255.f; s.b = GetBValue(q) / 255.f; return s; }
@@ -68,7 +70,7 @@ static void loadCfg() {
         auto g = [&](const wchar_t* k, int d) { return (float)GetPrivateProfileIntW(L"ilhas", k, d, p.c_str()); }; cfg.blur = std::clamp(g(L"desfoque", 25) / 10, 0.f, 20.f); cfg.refr = std::clamp(g(L"refracao", 100) / 100, 0.f, 2.f); cfg.transp = std::clamp(g(L"transparencia", 84) / 100, 0.f, 1.f);
         cfg.color = std::clamp(g(L"cor", 0), 0.f, 7.f); cfg.start = g(L"iniciar", 1) > 0; cfg.shots = g(L"capturas", 0) > 0; cfg.lite = g(L"leve", 0) > 0;
     }
-    wtint.c = GetPrivateProfileIntW(L"papel", L"cor", -1, p.c_str()); wtint.ok = wtint.c != (COLORREF)-1; style = liveStyle();
+    wtint.c = GetPrivateProfileIntW(L"papel", L"cor", -1, p.c_str()); wtint.ok = wtint.c != (COLORREF)-1; setLanguage((int)cfg.lang); style = liveStyle();
 }
 static bool saveCfg() { return writeCfg(iniPath().c_str(), L"estilo", cfg, SYSTEM); }
 
@@ -84,6 +86,9 @@ static bool setAutostart(bool on) {
     return !RegSetKeyValueW(HKEY_CURRENT_USER, RUN, APP, REG_SZ, v.c_str(), (DWORD)(v.size() + 1) * 2);
 }
 static void fixAutostart() {   // o arquivo mudou de pasta: atualiza o caminho sem mexer em ligado/desligado
+    if (!RegGetValueW(HKEY_CURRENT_USER, RUN, OLD, RRF_RT_REG_SZ, 0, 0, 0)) {      // registro com o nome antigo: passa para o novo, ligado ou desligado como estava
+        BYTE k[32]; DWORD z = sizeof k; bool st = !RegGetValueW(HKEY_CURRENT_USER, RUNOK, OLD, RRF_RT_REG_BINARY, 0, k, &z); wstring v = runLine(); if (!RegSetKeyValueW(HKEY_CURRENT_USER, RUN, APP, REG_SZ, v.c_str(), (DWORD)(v.size() + 1) * 2)) { if (st) RegSetKeyValueW(HKEY_CURRENT_USER, RUNOK, APP, REG_BINARY, k, z); RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, OLD); RegDeleteKeyValueW(HKEY_CURRENT_USER, RUNOK, OLD); }
+    }
     wchar_t b[1200] = L""; DWORD n = sizeof b; wstring v = runLine(); if (!RegGetValueW(HKEY_CURRENT_USER, RUN, APP, RRF_RT_REG_SZ, 0, b, &n) && v != b) RegSetKeyValueW(HKEY_CURRENT_USER, RUN, APP, REG_SZ, v.c_str(), (DWORD)(v.size() + 1) * 2);
 }
 
@@ -419,10 +424,10 @@ static void place() {   // centraliza os apps; se encostar na ilha da direita, d
 }
 static void syncApps() {
     auto& v = dock.items; vector<Item> n; float slot = cfg.icon + cfg.gap; static Levels grid; static float gk = 0; float key = cfg.icon * 1000 + cfg.zoom * 10 + S + cfg.logo * 1e5f; if (gk != key) { gk = key; grid = cfg.logo > .5f ? logoLevels(cfg.icon * .74f, S, cfg.zoom) : nullptr; if (!grid) grid = glyphLevels(G_GRID, cfg.icon * .74f, S, cfg.zoom); }
-    if (cfg.start > .5f) { Item* e = 0; for (auto& i : v) if (i.k == K_START && !i.dying) e = &i; if (e) n.push_back(*e); else { Item s; s.k = K_START; s.tip = L"Iniciar"; n.push_back(s); } auto& i = n.back(); i.lv = grid; i.w = slot; i.g = cfg.icon * .74f; }
+    if (cfg.start > .5f) { Item* e = 0; for (auto& i : v) if (i.k == K_START && !i.dying) e = &i; if (e) n.push_back(*e); else { Item s; s.k = K_START; s.tip = TL(L"Iniciar"); n.push_back(s); } auto& i = n.back(); i.lv = grid; i.w = slot; i.g = cfg.icon * .74f; }
     for (auto& a : apps.list) { Item* e = 0; for (auto& i : v) if (i.app == a && !i.dying) e = &i; if (e) n.push_back(*e); else { Item i; i.k = K_APP; i.app = a; n.push_back(i); } auto& i = n.back(); i.lv = a->lv; i.w = slot; i.g = cfg.icon;
         bool act = std::find(a->wins.begin(), a->wins.end(), lastFg) != a->wins.end() && !IsIconic(lastFg); if (act) a->flash = false; i.in.t = a->wins.empty() ? 0 : act ? 16 : a->wins.size() > 1 ? 9 : 4;
-        i.tip = a->wins.size() == 1 ? winText(a->wins[0]) : a->name; if (a->wins.size() > 1) i.tip += L"  \u00B7  " + std::to_wstring(a->wins.size()) + L" janelas"; }
+        i.tip = a->wins.size() == 1 ? winText(a->wins[0]) : a->name; if (a->wins.size() > 1) i.tip += L"  \u00B7  " + std::to_wstring(a->wins.size()) + TL(L" janelas"); }
     for (size_t q = 0; q < v.size(); q++) { auto& i = v[q]; bool gone = true; for (auto& k : n) if (k.k == i.k && k.app == i.app) gone = false; if (gone) { i.dying = true; i.ap.t = 0; n.insert(n.begin() + std::min(q, n.size()), i); } }
     peek.stale = true; v = n; place(); dock.hot = dock.inside ? dock.at() : -1; dock.aim();
 }
@@ -431,16 +436,16 @@ static void syncIfChanged() {
     if (q != last) { last = q; syncApps(); }
 }
 static wstring fmtTime() { wchar_t b[64]; GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, 0, 0, b, 64); return b; }
-static wstring fmtDate(const wchar_t* f) { wchar_t b[128]; GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, f ? 0 : DATE_LONGDATE, 0, f, b, 128, 0); wstring s = b; if (f) s.erase(std::remove(s.begin(), s.end(), L'.'), s.end()); return s; }
+static wstring fmtDate(const wchar_t* f) { wchar_t b[128]; GetDateFormatEx(localeName(), f ? 0 : DATE_LONGDATE, 0, f, b, 128, 0); wstring s = b; if (f) s.erase(std::remove(s.begin(), s.end(), L'.'), s.end()); return s; }
 static void syncStat() {
-    wstring T = fmtTime(), D = fmtDate(L"ddd, d MMM"); auto& v = stat.items; vector<Item> n; float gs = std::clamp(cfg.icon * .68f, 15.f, cfg.height * .56f), Z = 1 + (cfg.zoom - 1) * .8f, sp = cfg.gap * .94f, F = std::clamp(cfg.height / 48, .84f, 1.3f);
+    wstring T = fmtTime(), D = fmtDate(LANG == L_EN ? L"ddd, MMM d" : LANG == L_FR ? L"ddd d MMM" : L"ddd, d MMM"); auto& v = stat.items; vector<Item> n; float gs = std::clamp(cfg.icon * .68f, 15.f, cfg.height * .56f), Z = 1 + (cfg.zoom - 1) * .8f, sp = cfg.gap * .94f, F = std::clamp(cfg.height / 48, .84f, 1.3f);
     auto add = [&](Kind k, float w, float g, Levels l, wstring t) { Item i; i.k = k; for (auto& o : v) if (o.k == k && !o.dying) i = o; i.w = w; i.g = g; i.lv = l; i.tip = t; n.push_back(i); };
     auto two = [&](Kind k, Glyph g, float d, float w, float val, int st, wstring t) { add(k, w, d, glyphLevels(g, d, S, Z, val, st), t); };
-    if (cfg.chev > .5f) two(K_CHEV, G_CHEVRON, gs * .9f, gs + sp, 0, 0, L"\u00CDcones ocultos");
-    wstring nn = sys.netName.empty() ? (sys.net == 1 ? L"Wi-Fi" : L"Rede") : sys.netName; if (sys.net == 1 && sys.quality >= 0) nn += L"  \u00B7  " + std::to_wstring(sys.quality) + L"%";
-    if (cfg.net > .5f) two(K_NET, sys.net == 1 ? G_WIFI : sys.net == 2 ? G_ETH : G_NONET, gs, gs + sp, sys.bars, 0, sys.net ? nn : L"Sem conex\u00E3o");
-    if (cfg.vol > .5f) two(K_VOL, G_VOL, gs, gs + sp, sys.vol, sys.mute || !sys.audio, !sys.audio ? L"Sem dispositivo de som" : sys.mute ? L"Volume: mudo" : L"Volume: " + std::to_wstring((int)std::lround(sys.vol * 100)) + L"%");
-    if (sys.bat && cfg.bat > .5f) two(K_BAT, G_BAT, gs * 1.1f, gs * 1.1f * 1.25f + sp * .9f, sys.pct / 100.f, sys.chg, L"Bateria: " + std::to_wstring(sys.pct) + L"%" + (sys.chg ? L", na tomada" : L""));
+    if (cfg.chev > .5f) two(K_CHEV, G_CHEVRON, gs * .9f, gs + sp, 0, 0, TL(L"\u00CDcones ocultos"));
+    wstring nn = sys.netName.empty() ? (sys.net == 1 ? L"Wi-Fi" : TL(L"Rede")) : sys.netName; if (sys.net == 1 && sys.quality >= 0) nn += L"  \u00B7  " + std::to_wstring(sys.quality) + L"%";
+    if (cfg.net > .5f) two(K_NET, sys.net == 1 ? G_WIFI : sys.net == 2 ? G_ETH : G_NONET, gs, gs + sp, sys.bars, 0, sys.net ? nn : TL(L"Sem conex\u00E3o"));
+    if (cfg.vol > .5f) two(K_VOL, G_VOL, gs, gs + sp, sys.vol, sys.mute || !sys.audio, !sys.audio ? TL(L"Sem dispositivo de som") : sys.mute ? TL(L"Volume: mudo") : TL(L"Volume: ") + std::to_wstring((int)std::lround(sys.vol * 100)) + L"%");
+    if (sys.bat && cfg.bat > .5f) two(K_BAT, G_BAT, gs * 1.1f, gs * 1.1f * 1.25f + sp * .9f, sys.pct / 100.f, sys.chg, TL(L"Bateria: ") + std::to_wstring(sys.pct) + L"%" + (sys.chg ? TL(L", na tomada") : L""));
     bool dt = cfg.date > .5f; statInk = stat.s.dark.t > .5f; float f1 = (dt ? 13.5f : 15) * F * S, f2 = 11.5f * F * S, tw = std::max(TX.width(T, f1, true), dt ? TX.width(D, f2, false) : 0.f) / S; int cw = px(tw) + 6, ch = px(34 * F); Sprite c = TextEngine::blank(cw, ch);
     TX.draw(c, T, f1, true, 0, 0, cw, (dt ? 18 : 34) * F * S, 1, 1, statInk); if (dt) TX.draw(c, D, f2, false, 0, 17 * S * F, cw, 16 * S * F, 1, .92f, statInk); add(K_CLOCK, tw + 26, 0, std::make_shared<vector<Sprite>>(1, std::move(c)), fmtDate(0));
     v = n; stat.layout(); place(); stat.hot = stat.inside ? stat.at() : -1; stat.aim(); if (stat.inside && stat.hot >= 0 && tip.vis && !panel.open) tip.want = v[stat.hot].tip;
@@ -479,25 +484,26 @@ static void apply(bool geometry) {      // vale na hora, enquanto o controle e a
 static void (*onSaved)(bool) = 0;
 static void setAuto(int); static void keepOwn();
 static void commit() { keepOwn(); if (apps.need() > apps.srcPx) { apps.sharpen(); syncApps(); } reserve(); bool ok = saveCfg(); if (onSaved) onSaved(ok); slowAt = 0; }     // ao soltar: grava e reserva o espaco certo na tela
-static void setRt(bool on); static void setLite(bool on); static void rtSync(); static void setAuto(int m); static void autoTick(bool force); static void keepOwn(); static void openSound();
+static void setLang(int i); static void setRt(bool on); static void setLite(bool on); static void rtSync(); static void setAuto(int m); static void autoTick(bool force); static void keepOwn(); static void openSound();
 static void demoHover() { demoT = secs() + 1.6f; }
 static vector<PI> settings() {
     vector<PI> v; auto add = [&](PT t, const wchar_t* s, std::function<void()> f = {}, bool on = false) { PI p; p.t = t; p.text = s; p.fn = f; p.on = on; v.push_back(p); };
-    add(P_ROW, L"Personalizar\u2026", [] { panel.close(); openUi(); }); add(P_SEP, L"");
-    add(P_TOGGLE, L"Abrir ao iniciar o Windows", [] { setAutostart(!autostart()); }, autostart());
-    add(P_TOGGLE, L"Pr\u00E9via das janelas", [] { cfg.peek = cfg.peek < .5f; if (cfg.peek < .5f) peek.hide(); saveCfg(); }, cfg.peek > .5f);
-    if (live) add(P_TOGGLE, L"Vidro em tempo real", [] { setRt(cfg.rt < .5f); }, cfg.rt > .5f);
-    add(P_TOGGLE, L"Modo leve (jogos em janela)", [] { setLite(cfg.lite < .5f); }, cfg.lite > .5f);
-    { PI p; p.t = P_ROW; p.text = L"Estilo autom\u00E1tico"; p.sub = cfg.aut > 1.5f ? L"Papel de parede" : cfg.aut > .5f ? L"Dia e noite" : L"Desligado"; p.fn = [] { setAuto(((int)cfg.aut + 1) % 3); panel.refresh(); }; v.push_back(p); }
-    if (sys.audio) add(P_ROW, L"Sa\u00EDda de som e volumes\u2026", [] { panel.close(); openSound(); });
-    add(P_SEP, L""); add(P_ROW, L"Gerenciador de Tarefas", [] { panel.close(); run(L"taskmgr.exe"); }); add(P_ROW, L"Fechar o Ilhas", [] { panel.close(); quitting = true; }); return v;
+    add(P_ROW, TL(L"Personalizar\u2026"), [] { panel.close(); openUi(); }); add(P_SEP, L"");
+    add(P_TOGGLE, TL(L"Abrir ao iniciar o Windows"), [] { setAutostart(!autostart()); }, autostart());
+    add(P_TOGGLE, TL(L"Pr\u00E9via das janelas"), [] { cfg.peek = cfg.peek < .5f; if (cfg.peek < .5f) peek.hide(); saveCfg(); }, cfg.peek > .5f);
+    if (live) add(P_TOGGLE, TL(L"Vidro em tempo real"), [] { setRt(cfg.rt < .5f); }, cfg.rt > .5f);
+    add(P_TOGGLE, TL(L"Modo leve (jogos em janela)"), [] { setLite(cfg.lite < .5f); }, cfg.lite > .5f);
+    { PI p; p.t = P_ROW; p.text = TL(L"Estilo autom\u00E1tico"); p.sub = cfg.aut > 1.5f ? TL(L"Papel de parede") : cfg.aut > .5f ? TL(L"Dia e noite") : TL(L"Desligado"); p.fn = [] { setAuto(((int)cfg.aut + 1) % 3); panel.refresh(); }; v.push_back(p); }
+    { PI p; p.t = P_ROW; p.text = TL(L"Idioma"); p.sub = langName((int)cfg.lang); p.fn = [] { setLang(((int)cfg.lang + 1) % 4); panel.refresh(); }; v.push_back(p); }
+    if (sys.audio) add(P_ROW, TL(L"Sa\u00EDda de som e volumes\u2026"), [] { panel.close(); openSound(); });
+    add(P_SEP, L""); add(P_ROW, TL(L"Gerenciador de Tarefas"), [] { panel.close(); run(L"taskmgr.exe"); }); add(P_ROW, TL(L"Fechar o LucidIsland"), [] { panel.close(); quitting = true; }); return v;
 }
 void Panel::down(int mx, int my, bool right) {
     int i = at(mx, my); if (i < 0) return; PI p = it[i]; if (p.t == P_SLIDER) { if (right) return; if ((mx - s.g.sx) / S - p.x < 42) { if (p.fn) p.fn(); } else { drag = i; SetCapture(s.h); slide(mx); } return; } if (p.flip && !right && (mx - s.g.sx) / S - p.x > p.w - 58) { p.flip(); refresh(); return; } if (p.cell) p.cell(right); else if (p.fn) { p.fn(); if (open && p.t == P_TOGGLE) refresh(); }
 }
 // ---------------- icone do proprio app na bandeja ----------------
 static void ownIcon(bool on) {
-    NOTIFYICONDATAW n{}; n.cbSize = sizeof n; n.hWnd = ctrl; n.uID = 1; n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; n.uCallbackMessage = WM_APP + 4; static HICON ic = (HICON)LoadImageW(HI, MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, 0); n.hIcon = ic; lstrcpyW(n.szTip, L"Ilhas");
+    NOTIFYICONDATAW n{}; n.cbSize = sizeof n; n.hWnd = ctrl; n.uID = 1; n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; n.uCallbackMessage = WM_APP + 4; static HICON ic = (HICON)LoadImageW(HI, MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, 0); n.hIcon = ic; lstrcpyW(n.szTip, APP);
     if (on) tray.own(ctrl, 1, n.uCallbackMessage, ic, n.szTip); Shell_NotifyIconW(on ? NIM_ADD : NIM_DELETE, &n);
 }
 static void trayMenu() {      // abre sobre a seta da bandeja
@@ -507,37 +513,37 @@ static void trayMenu() {      // abre sobre a seta da bandeja
 static vector<PI> quick() {     // desenhado pelo proprio Ilhas, por isso abre na hora
     vector<PI> v; auto add = [&](PT t, wstring s, wstring sub, Sprite ic, std::function<void()> f) { PI p; p.t = t; p.text = s; p.sub = sub; p.icon = std::move(ic); p.fn = f; v.push_back(p); return &v.back(); }; auto go = [](const wchar_t* u) { return [u] { panel.close(); run(u); }; };
     auto chip = [](PI& p, bool on) { p.chip = on ? 2 : 1; if (on) p.icon.mask = false; };      // circulo azul com desenho branco quando ativo
-    int n = sys.net; add(P_TILE, n ? sys.netName.empty() ? (n == 1 ? L"Wi-Fi" : L"Rede") : sys.netName : L"Sem conex\u00E3o", n == 1 ? (sys.quality >= 0 ? L"Wi-Fi conectado, sinal " + std::to_wstring(sys.quality) + L"%" : L"Wi-Fi conectado") : n == 2 ? L"Cabo conectado" : L"Ver redes dispon\u00EDveis", glyph(n == 1 ? G_WIFI : n == 2 ? G_ETH : G_NONET, 19, S, sys.bars), go(n == 2 ? L"ms-settings:network-ethernet" : L"ms-availablenetworks:")); chip(v.back(), n > 0);
+    int n = sys.net; add(P_TILE, n ? sys.netName.empty() ? (n == 1 ? L"Wi-Fi" : TL(L"Rede")) : sys.netName : TL(L"Sem conex\u00E3o"), n == 1 ? (sys.quality >= 0 ? TL(L"Wi-Fi conectado, sinal ") + std::to_wstring(sys.quality) + L"%" : TL(L"Wi-Fi conectado")) : n == 2 ? TL(L"Cabo conectado") : TL(L"Ver redes dispon\u00EDveis"), glyph(n == 1 ? G_WIFI : n == 2 ? G_ETH : G_NONET, 19, S, sys.bars), go(n == 2 ? L"ms-settings:network-ethernet" : L"ms-availablenetworks:")); chip(v.back(), n > 0);
     BtState b = bt.get(); btWait = false; if (b.radio >= 0) {
-        int on = 0; for (auto& d : b.devs) on += d.on; PI* p = add(P_TILE, L"Bluetooth", !b.radio ? L"Desligado" : on > 1 ? std::to_wstring(on) + L" aparelhos conectados" : on ? L"1 aparelho conectado" : b.devs.empty() ? L"Nenhum aparelho pareado" : L"Nenhum aparelho conectado", btGlyph(19, S), go(L"ms-settings:bluetooth")); chip(*p, b.radio > 0); p->on = b.radio > 0; p->flip = [r = b.radio] { bt.power(!r); };
-        for (size_t i = 0; b.radio && i < b.devs.size() && i < 4; i++) { BtDev d = b.devs[i]; bool ln = bt.linking(d.box); btWait |= ln; p = add(P_DEV, d.name, ln ? d.on ? L"Desconectando\u2026" : L"Conectando\u2026" : d.on ? L"Conectado" : d.audio ? L"Clique para conectar" : L"N\u00E3o conectado", glyph((Glyph)d.kind, 17, S), d.audio ? std::function<void()>([d] { bt.link(d); btAt = 0; panel.refresh(); }) : go(L"ms-settings:bluetooth")); chip(*p, d.on); p->bat = d.bat; }
-        if (b.radio && b.devs.size() > 4) add(P_ROW, L"Ver todos os aparelhos (" + std::to_wstring(b.devs.size()) + L")", L"", Sprite(), go(L"ms-settings:bluetooth"));
+        int on = 0; for (auto& d : b.devs) on += d.on; PI* p = add(P_TILE, L"Bluetooth", !b.radio ? TL(L"Desligado") : on > 1 ? std::to_wstring(on) + TL(L" aparelhos conectados") : on ? TL(L"1 aparelho conectado") : b.devs.empty() ? TL(L"Nenhum aparelho pareado") : TL(L"Nenhum aparelho conectado"), btGlyph(19, S), go(L"ms-settings:bluetooth")); chip(*p, b.radio > 0); p->on = b.radio > 0; p->flip = [r = b.radio] { bt.power(!r); };
+        for (size_t i = 0; b.radio && i < b.devs.size() && i < 4; i++) { BtDev d = b.devs[i]; bool ln = bt.linking(d.box); btWait |= ln; p = add(P_DEV, d.name, ln ? d.on ? TL(L"Desconectando\u2026") : TL(L"Conectando\u2026") : d.on ? TL(L"Conectado") : d.audio ? TL(L"Clique para conectar") : TL(L"N\u00E3o conectado"), glyph((Glyph)d.kind, 17, S), d.audio ? std::function<void()>([d] { bt.link(d); btAt = 0; panel.refresh(); }) : go(L"ms-settings:bluetooth")); chip(*p, d.on); p->bat = d.bat; }
+        if (b.radio && b.devs.size() > 4) add(P_ROW, TL(L"Ver todos os aparelhos (") + std::to_wstring(b.devs.size()) + L")", L"", Sprite(), go(L"ms-settings:bluetooth"));
     }
     if (sys.audio) { PI* p = add(P_SLIDER, L"", L"", glyph(G_VOL, 21, S, sys.vol, sys.mute), [] { mon_.tog = true; mon_.poke(); }); p->v = sys.mute ? 0 : sys.vol; p->set = [](float f) { sys.vol = f; sys.mute = false; mon_.setv = (int)std::lround(f * 1000); mon_.poke(); }; }
-    MixState mx = cfg.outs > .5f || cfg.mix > .5f ? mixer.get() : MixState(); if (sys.audio && (cfg.outs > .5f || cfg.mix > .5f)) { const AudioOut* c = 0; for (auto& o : mx.outs) if (o.cur) c = &o; add(P_TILE, cfg.outs > .5f ? L"Sa\u00EDda de som" : L"Volume dos apps", c ? c->maker.empty() ? c->name : c->name + L", " + c->maker : L"Escolher e ajustar", glyph((Glyph)(c ? c->kind : G_SPEAKER), 18, S), [] { page = 1; panel.turn(); }); chip(v.back(), true); }
+    MixState mx = cfg.outs > .5f || cfg.mix > .5f ? mixer.get() : MixState(); if (sys.audio && (cfg.outs > .5f || cfg.mix > .5f)) { const AudioOut* c = 0; for (auto& o : mx.outs) if (o.cur) c = &o; add(P_TILE, cfg.outs > .5f ? TL(L"Sa\u00EDda de som") : TL(L"Volume dos apps"), c ? c->maker.empty() ? c->name : c->name + L", " + c->maker : TL(L"Escolher e ajustar"), glyph((Glyph)(c ? c->kind : G_SPEAKER), 18, S), [] { page = 1; panel.turn(); }); chip(v.back(), true); }
     if (bright.pct >= 0) { PI* p = add(P_SLIDER, L"", L"", glyph(G_SUN, 21, S), {}); p->v = bright.pct / 100.f; p->set = [](float f) { bright.set((int)std::lround(f * 100)); }; }
-    if (sys.bat) { SYSTEM_POWER_STATUS q{}; GetSystemPowerStatus(&q); wstring s = L"Na bateria"; if (sys.chg) s = sys.pct >= 99 ? L"Carregada, na tomada" : L"Carregando"; else if (q.BatteryLifeTime != (DWORD)-1 && q.BatteryLifeTime >= 60) { int m = q.BatteryLifeTime / 60; s = L"Cerca de " + (m >= 60 ? std::to_wstring(m / 60) + L" h " + (m % 60 ? std::to_wstring(m % 60) + L" min" : L"") : std::to_wstring(m) + L" min"); }
-        add(P_TILE, L"Bateria em " + std::to_wstring(sys.pct) + L"%", s, glyph(G_BAT, 21, S, sys.pct / 100.f, sys.chg), go(L"ms-settings:powersleep")); }
-    add(P_SEP, L"", L"", Sprite(), {}); if (b.radio < 0) add(P_ROW, L"Bluetooth e dispositivos", L"", Sprite(), go(L"ms-settings:bluetooth")); add(P_ROW, L"Painel completo do Windows", L"", Sprite(), [] { panel.close(); keys({ VK_LWIN, 'A' }); }); return v;
+    if (sys.bat) { SYSTEM_POWER_STATUS q{}; GetSystemPowerStatus(&q); wstring s = TL(L"Na bateria"); if (sys.chg) s = sys.pct >= 99 ? TL(L"Carregada, na tomada") : TL(L"Carregando"); else if (q.BatteryLifeTime != (DWORD)-1 && q.BatteryLifeTime >= 60) { int m = q.BatteryLifeTime / 60; s = TL(L"Cerca de ") + (m >= 60 ? std::to_wstring(m / 60) + L" h " + (m % 60 ? std::to_wstring(m % 60) + L" min" : L"") : std::to_wstring(m) + L" min"); }
+        add(P_TILE, TL(L"Bateria em ") + std::to_wstring(sys.pct) + L"%", s, glyph(G_BAT, 21, S, sys.pct / 100.f, sys.chg), go(L"ms-settings:powersleep")); }
+    add(P_SEP, L"", L"", Sprite(), {}); if (b.radio < 0) add(P_ROW, TL(L"Bluetooth e dispositivos"), L"", Sprite(), go(L"ms-settings:bluetooth")); add(P_ROW, TL(L"Painel completo do Windows"), L"", Sprite(), [] { panel.close(); keys({ VK_LWIN, 'A' }); }); return v;
 }
 static vector<PI> sound() {      // segunda pagina do painel rapido
-    vector<PI> v; auto add = [&](PT t, wstring s, wstring sub, Sprite ic, std::function<void()> f) { PI p; p.t = t; p.text = s; p.sub = sub; p.icon = std::move(ic); p.fn = f; v.push_back(p); return &v.back(); }; add(P_BACK, L"Som", L"", Sprite(), [] { page = 0; panel.turn(); }); MixState q = mixer.get();
+    vector<PI> v; auto add = [&](PT t, wstring s, wstring sub, Sprite ic, std::function<void()> f) { PI p; p.t = t; p.text = s; p.sub = sub; p.icon = std::move(ic); p.fn = f; v.push_back(p); return &v.back(); }; add(P_BACK, TL(L"Som"), L"", Sprite(), [] { page = 0; panel.turn(); }); MixState q = mixer.get();
     if (sys.audio) { PI* p = add(P_SLIDER, L"", L"", glyph(G_VOL, 21, S, sys.vol, sys.mute), [] { mon_.tog = true; mon_.poke(); }); p->v = sys.mute ? 0 : sys.vol; p->set = [](float f) { sys.vol = f; sys.mute = false; mon_.setv = (int)std::lround(f * 1000); mon_.poke(); }; }
-    if (cfg.outs > .5f) { add(P_HEAD, L"Tocar em", L"", Sprite(), {}); int k = 0; for (auto& o : q.outs) { if (k++ == 6) break; PI* p = add(P_DEV, o.name, o.maker.empty() ? o.cur ? L"Em uso" : L"Clique para usar" : o.maker, glyph((Glyph)o.kind, 17, S), [id = o.id, c = o.cur] { if (!c) { mixer.use(id); panel.refresh(); } }); p->chip = o.cur ? 2 : 1; if (o.cur) p->icon.mask = false; } if (q.outs.empty()) add(P_ROW, L"Nenhuma sa\u00EDda encontrada", L"", Sprite(), {}); }
-    if (cfg.mix > .5f) { add(P_HEAD, L"Volume de cada app", L"", Sprite(), {}); int k = 0; for (auto& a : q.apps) { if (k++ == 6) break; PI* p = add(P_SLIDER, a.mute ? a.name + L" (mudo)" : a.name, L"", a.icon.ok() ? a.icon : glyph(G_VOL, 20, S, 1, 0), [k = a.key, m = a.mute] { mixer.silence(k, !m); panel.refresh(); }); p->v = a.mute ? 0 : a.vol; p->on = a.mute; p->set = [k = a.key](float f) { mixer.volume(k, f); }; } if (q.apps.empty()) add(P_ROW, L"Nenhum app usando o som", L"", Sprite(), {}); }
-    add(P_SEP, L"", L"", Sprite(), {}); add(P_ROW, L"Configura\u00E7\u00F5es de som do Windows", L"", Sprite(), [] { panel.close(); run(L"ms-settings:sound"); }); return v;
+    if (cfg.outs > .5f) { add(P_HEAD, TL(L"Tocar em"), L"", Sprite(), {}); int k = 0; for (auto& o : q.outs) { if (k++ == 6) break; PI* p = add(P_DEV, o.name, o.maker.empty() ? o.cur ? TL(L"Em uso") : TL(L"Clique para usar") : o.maker, glyph((Glyph)o.kind, 17, S), [id = o.id, c = o.cur] { if (!c) { mixer.use(id); panel.refresh(); } }); p->chip = o.cur ? 2 : 1; if (o.cur) p->icon.mask = false; } if (q.outs.empty()) add(P_ROW, TL(L"Nenhuma sa\u00EDda encontrada"), L"", Sprite(), {}); }
+    if (cfg.mix > .5f) { add(P_HEAD, TL(L"Volume de cada app"), L"", Sprite(), {}); int k = 0; for (auto& a : q.apps) { if (k++ == 6) break; PI* p = add(P_SLIDER, a.mute ? a.name + TL(L" (mudo)") : a.name, L"", a.icon.ok() ? a.icon : glyph(G_VOL, 20, S, 1, 0), [k = a.key, m = a.mute] { mixer.silence(k, !m); panel.refresh(); }); p->v = a.mute ? 0 : a.vol; p->on = a.mute; p->set = [k = a.key](float f) { mixer.volume(k, f); }; } if (q.apps.empty()) add(P_ROW, TL(L"Nenhum app usando o som"), L"", Sprite(), {}); }
+    add(P_SEP, L"", L"", Sprite(), {}); add(P_ROW, TL(L"Configura\u00E7\u00F5es de som do Windows"), L"", Sprite(), [] { panel.close(); run(L"ms-settings:sound"); }); return v;
 }
 static vector<PI> trayItems() {
     vector<PI> v; auto all = tray.visible(); std::stable_partition(all.begin(), all.end(), [](TrayIcon* t) { return t->h == ctrl; }); for (TrayIcon* t : all) { PI p; p.t = P_CELL; p.icon = t->s; p.text = t->tip.substr(0, t->tip.find_first_of(L"\r\n")); HWND h = t->h; UINT id = t->uid; p.cell = [h, id](bool r) { for (auto& i : tray.icons) if (i.h == h && i.uid == id) { Tray::click(i, r); break; } }; v.push_back(p); }
-    if (v.empty()) { PI p; p.t = P_HEAD; p.text = L"Nenhum \u00EDcone na bandeja"; v.push_back(p); } return v;
+    if (v.empty()) { PI p; p.t = P_HEAD; p.text = TL(L"Nenhum \u00EDcone na bandeja"); v.push_back(p); } return v;
 }
 static std::function<vector<PI>()> windowList(std::shared_ptr<App> a, bool menu) {
     return [a, menu] {
         vector<PI> v; auto row = [&](wstring s, std::function<void()> f) { PI p; p.t = P_ROW; p.text = s; p.fn = f; v.push_back(p); }; PI hd; hd.t = P_HEAD; hd.text = a->name; v.push_back(hd);
         for (HWND h : a->wins) row(winText(h), [h] { panel.open = true; Apps::show(h); panel.close(); });
         if (menu) {
-            if (!a->wins.empty()) { PI s; s.t = P_SEP; v.push_back(s); } row(a->wins.empty() ? L"Abrir" : L"Nova janela", [a] { panel.close(); Apps::launch(*a); });
-            if (!a->wins.empty()) row(a->wins.size() > 1 ? L"Fechar todas as janelas" : L"Fechar janela", [a] { for (HWND h : a->wins) PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0); panel.close(); });
+            if (!a->wins.empty()) { PI s; s.t = P_SEP; v.push_back(s); } row(a->wins.empty() ? TL(L"Abrir") : TL(L"Nova janela"), [a] { panel.close(); Apps::launch(*a); });
+            if (!a->wins.empty()) row(a->wins.size() > 1 ? TL(L"Fechar todas as janelas") : TL(L"Fechar janela"), [a] { for (HWND h : a->wins) PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0); panel.close(); });
         }
         return v;
     };
@@ -562,7 +568,7 @@ void Island::click(int n, bool right, bool mid) {
 }
 
 static bool nightNow();
-static void setRt(bool); static void rtSync(); static wstring rtNote();
+static void setRt(bool); static void rtSync(); static wstring rtNote(); static void setLang(int i);
 #include "ui.h"
 // ---------------- vidro em tempo real ----------------
 static void rtSync() {      // a opcao so vale com o app em uso normal: jogo, bateria (se pedido) e modo leve desligam sozinhos
@@ -572,15 +578,16 @@ static void setRt(bool on) {
     if (on == (cfg.rt > .5f)) return; cfg.rt = on; if (!on) { cfg.lite = cfg.rtBack; cfg.rtBack = 0; } else { cfg.rtBack = cfg.lite; cfg.lite = 0;      // ao desligar, volta para o modo leve se era ele que estava em uso
         if (cfg.shots > .5f) { cfg.shots = 0; applyShots(); } } slowAt = 0; rtSync(); saveCfg(); if (ui.h) { ui.build(); ui.redraw(); }
 }
+static void setLang(int i) { cfg.lang = (float)i; setLanguage(i); saveCfg(); syncStat(); syncApps(); ownIcon(true); if (ui.h) { ui.build(); ui.redraw(); } }
 static void setLite(bool on) { cfg.lite = on; if (on) cfg.rt = 0; slowAt = 0; rtSync(); saveCfg(); if (ui.h) { ui.build(); ui.redraw(); } }
 static void meter(float t) {      // quantos quadros a barra realmente desenhou enquanto o fundo mudava
     static float t0 = 0, tl = -9; static int n = 0; if (t - tl > .15f) { t0 = t; n = 0; } else n++; tl = t; if (t - t0 > .5f) { fpsSeen = n / (t - t0); t0 = t; n = 0; if (ui.h && ui.tab == Ui::NT - 1) ui.redraw(); }
 }
 static wstring rtNote() {
-    if (!live) return L"Este computador n\u00E3o deixa o app ver o fundo em tempo real."; if (cfg.lite > .5f) return L"Com o Modo leve, o vidro fica parado e gasta o m\u00EDnimo."; if (cfg.rt < .5f) return L"Desligado, a barra acompanha o fundo a uns 30 quadros por segundo e gasta quase nada."; if (cfg.rtBat > .5f && sys.bat && !sys.chg) return L"Na bateria agora: o tempo real volta quando ligar na tomada.";
-    if (fpsSeen < 1) return L"Arraste uma janela por tr\u00E1s da barra para medir."; return L"\u00DAltima medi\u00E7\u00E3o: " + std::to_wstring((int)std::lround(fpsSeen)) + L" quadros por segundo" + (watcher.viaGpu ? L"." : L" (captura comum).");
+    if (!live) return TL(L"Este computador n\u00E3o deixa o app ver o fundo em tempo real."); if (cfg.lite > .5f) return TL(L"Com o Modo leve, o vidro fica parado e gasta o m\u00EDnimo."); if (cfg.rt < .5f) return TL(L"Desligado, a barra acompanha o fundo a uns 30 quadros por segundo e gasta quase nada."); if (cfg.rtBat > .5f && sys.bat && !sys.chg) return TL(L"Na bateria agora: o tempo real volta quando ligar na tomada.");
+    if (fpsSeen < 1) return TL(L"Arraste uma janela por tr\u00E1s da barra para medir."); return TL(L"\u00DAltima medi\u00E7\u00E3o: ") + std::to_wstring((int)std::lround(fpsSeen)) + TL(L" quadros por segundo") + (watcher.viaGpu ? L"." : TL(L" (captura comum)."));
 }
-static void moveFrame() {      // arrastar a propria janela do Ilhas prende o laco principal; o desenho segue por aqui
+static void moveFrame() {      // arrastar a propria janela do app prende o laco principal; o desenho segue por aqui
     static float l = 0; float t = secs(), dt = std::min(t - l, .05f); l = t; dock.frame(t, dt); stat.frame(t, dt); if (dock.s.fed || stat.s.fed) { dock.s.fed = stat.s.fed = false; meter(t); }
 }
 // ---------------- estilo automatico ----------------
@@ -705,7 +712,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     if (!testing) { wchar_t e[MAX_PATH]; GetModuleFileNameW(0, e, MAX_PATH); wstring c = L"\"" + wstring(e) + L"\" --vigia " + std::to_wstring(GetCurrentProcessId()); STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; if (CreateProcessW(0, &c[0], 0, 0, FALSE, 0, 0, 0, &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); } }
     lastFg = GetForegroundWindow(); doLayout(); relayout = false; apps.srcPx = apps.need(); apps.setPins(); wallDirty = false; if (testing) loadWall(); syncApps();
     realBar = Tray::real(); tray.changed = [] { if (panel.open && panel.make && panel.key == K_CHEV * 100000) { size_t c = std::max<size_t>(tray.visible().size(), 1); panel.width = tray.visible().empty() ? 200 : 14 + 42.f * std::min<size_t>(c, 5) + 2; panel.refresh(); } }; tray.start(hi);
-    msgHook = RegisterWindowMessageW(L"SHELLHOOK"); msgBar = RegisterWindowMessageW(L"TaskbarCreated"); RegisterShellHookWindow(ctrl); hideReal(); ownIcon(true); mon_.start(ctrl, WM_APP + 1); bright.to = ctrl; bright.msg = WM_APP + 6; bt.to = ctrl; bt.msg = WM_APP + 8; mixer.to = ctrl; mixer.msg = WM_APP + 10; if (testing) { mixer.alive = true; auto o = [](const wchar_t* n, const wchar_t* k, int g, bool c) { AudioOut q; q.id = n; q.name = n; q.maker = k; q.kind = g; q.cur = c; mixer.st.outs.push_back(q); }; o(L"Alto-falantes", L"Realtek Audio", G_SPEAKER, true); o(L"Fones de ouvido", L"Fone Bluetooth", G_HEAD, false); o(L"TV", L"NVIDIA High Definition Audio", G_ETH, false); auto a = [](const wchar_t* n, const wchar_t* e, float v) { AppVol q; q.key = q.name = n; q.vol = v; App t; t.exe = e; Apps x; x.iconPx = x.srcPx = px(22); x.zoom = 1; x.loadIcon(t, 0); q.icon = t.src; mixer.st.apps.push_back(q); }; a(L"Navegador", L"C:\\windows\\system32\\winecfg.exe", .8f); a(L"Jogo", L"C:\\windows\\system32\\winemine.exe", .45f); AppVol z; z.key = L"sistema"; z.name = L"Sons do sistema"; z.vol = 1; mixer.st.apps.push_back(z); } if (testing) { bright.pct = 65; bt.alive = true; bt.st.radio = 1; auto d = [](const wchar_t* n, int k, bool on, bool au, int b) { BtDev q; q.name = n; q.kind = k; q.on = on; q.audio = au; q.bat = b; q.box.Data1 = k + 1; bt.st.devs.push_back(q); }; d(L"Fone de ouvido", G_HEAD, true, true, 80); d(L"Mouse sem fio", G_MOUSE, true, false, 15); d(L"Controle", G_PAD, false, false, -1); d(L"Caixa de som da sala", G_SPEAKER, false, true, -1); d(L"Teclado", G_KEY, false, false, -1); } else { bright.refresh(); bt.wake(); }
+    msgHook = RegisterWindowMessageW(L"SHELLHOOK"); msgBar = RegisterWindowMessageW(L"TaskbarCreated"); RegisterShellHookWindow(ctrl); hideReal(); ownIcon(true); mon_.start(ctrl, WM_APP + 1); bright.to = ctrl; bright.msg = WM_APP + 6; bt.to = ctrl; bt.msg = WM_APP + 8; mixer.to = ctrl; mixer.msg = WM_APP + 10; if (testing) { mixer.alive = true; auto o = [](const wchar_t* n, const wchar_t* k, int g, bool c) { AudioOut q; q.id = n; q.name = n; q.maker = k; q.kind = g; q.cur = c; mixer.st.outs.push_back(q); }; o(L"Alto-falantes", L"Realtek Audio", G_SPEAKER, true); o(L"Fones de ouvido", L"Fone Bluetooth", G_HEAD, false); o(L"TV", L"NVIDIA High Definition Audio", G_ETH, false); auto a = [](const wchar_t* n, const wchar_t* e, float v) { AppVol q; q.key = q.name = n; q.vol = v; App t; t.exe = e; Apps x; x.iconPx = x.srcPx = px(22); x.zoom = 1; x.loadIcon(t, 0); q.icon = t.src; mixer.st.apps.push_back(q); }; a(L"Navegador", L"C:\\windows\\system32\\winecfg.exe", .8f); a(L"Jogo", L"C:\\windows\\system32\\winemine.exe", .45f); AppVol z; z.key = L"sistema"; z.name = TL(L"Sons do sistema"); z.vol = 1; mixer.st.apps.push_back(z); } if (testing) { bright.pct = 65; bt.alive = true; bt.st.radio = 1; auto d = [](const wchar_t* n, int k, bool on, bool au, int b) { BtDev q; q.name = n; q.kind = k; q.on = on; q.audio = au; q.bat = b; q.box.Data1 = k + 1; bt.st.devs.push_back(q); }; d(L"Fone de ouvido", G_HEAD, true, true, 80); d(L"Mouse sem fio", G_MOUSE, true, false, 15); d(L"Controle", G_PAD, false, false, -1); d(L"Caixa de som da sala", G_SPEAKER, false, true, -1); d(L"Teclado", G_KEY, false, false, -1); } else { bright.refresh(); bt.wake(); }
     HKEY tk = 0; HANDLE ev = CreateEventW(0, TRUE, FALSE, 0); auto watch = [&] { if (tk) RegNotifyChangeKeyValue(tk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, ev, TRUE); }; RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", 0, KEY_NOTIFY, &tk); watch();
     vector<HWINEVENTHOOK> hooks; for (auto e : { EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND }) hooks.push_back(SetWinEventHook(e, e, 0, onEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
     ShowWindow(dock.s.h, SW_SHOWNOACTIVATE); ShowWindow(stat.s.h, SW_SHOWNOACTIVATE); bool shown = true;

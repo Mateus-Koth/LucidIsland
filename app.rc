@@ -1,15 +1,15 @@
 #include <windows.h>
-1 ICON "ilhas.ico"
+1 ICON "icon.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 1,9,0,0
-PRODUCTVERSION 1,9,0,0
+FILEVERSION 2,0,0,0
+PRODUCTVERSION 2,0,0,0
 BEGIN
- BLOCK "StringFileInfo" BEGIN BLOCK "041604B0" BEGIN
-  VALUE "FileDescription", "Ilhas"
-  VALUE "ProductName", "Ilhas"
-  VALUE "FileVersion", "1.9.0"
-  VALUE "OriginalFilename", "Ilhas.exe"
+ BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN
+  VALUE "FileDescription", "LucidIsland"
+  VALUE "ProductName", "LucidIsland"
+  VALUE "FileVersion", "2.0.0"
+  VALUE "OriginalFilename", "LucidIsland.exe"
  END END
- BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x416, 0x4B0 END
+ BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x409, 0x4B0 END
 END

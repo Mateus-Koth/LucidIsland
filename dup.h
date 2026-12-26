@@ -10,7 +10,7 @@ struct Dup {
     void drop() { done(); rel(d); }                                    // para de observar a tela
     void close() { drop(); rel(stg); rel(out); rel(ctx); rel(dev); sw = sh = 0; }        // devolve tudo
     bool device(HMONITOR m) {
-        static auto mk = (HRESULT(WINAPI*)(REFIID, void**))(void*)GetProcAddress(LoadLibraryW(L"dxgi.dll"), "CreateDXGIFactory1"); static auto dv = (PFN_D3D11_CREATE_DEVICE)(void*)GetProcAddress(LoadLibraryW(L"d3d11.dll"), "D3D11CreateDevice"); if (!mk || !dv) return false;
+        static auto mk = (HRESULT(WINAPI*)(REFIID, void**))(void*)GetProcAddress(LoadLibraryExW(L"dxgi.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32), "CreateDXGIFactory1"); static auto dv = (PFN_D3D11_CREATE_DEVICE)(void*)GetProcAddress(LoadLibraryExW(L"d3d11.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32), "D3D11CreateDevice"); if (!mk || !dv) return false;
         IDXGIFactory1* f = 0; if (FAILED(mk(__uuidof(IDXGIFactory1), (void**)&f)) || !f) return false; bool ok = false; IDXGIAdapter1* a = 0;
         for (UINT i = 0; !ok && f->EnumAdapters1(i, &a) == S_OK; i++) {      // a placa que esta ligada na tela principal (em notebook costuma ser a integrada)
             IDXGIOutput* o = 0; for (UINT j = 0; !ok && a->EnumOutputs(j, &o) == S_OK; j++) { DXGI_OUTPUT_DESC q{}; if (SUCCEEDED(o->GetDesc(&q)) && q.Monitor == m && q.Rotation <= DXGI_MODE_ROTATION_IDENTITY && SUCCEEDED(o->QueryInterface(__uuidof(IDXGIOutput1), (void**)&out)) && SUCCEEDED(dv(a, D3D_DRIVER_TYPE_UNKNOWN, 0, D3D11_CREATE_DEVICE_SINGLETHREADED, 0, 0, D3D11_SDK_VERSION, &dev, 0, &ctx))) { mon = q.DesktopCoordinates; ok = true; } else { rel(out); rel(dev); rel(ctx); } o->Release(); }
