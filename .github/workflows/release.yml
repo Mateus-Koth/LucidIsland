@@ -1,0 +1,75 @@
+# Publishes a new version. In the Actions tab: Release > Run workflow > type the version.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, the same as in app.rc (for example 2.0.0)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Type the version like 2.0.0"; exit 1; }
+          grep -qF "\"FileVersion\", \"$VERSION\"" app.rc || { echo "::error::app.rc has a different version"; exit 1; }
+      - name: Install the compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+      - name: Build
+        run: |
+          sh build.sh
+          sha256sum LucidIsland.exe | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            LucidIsland.exe
+            SHA256SUMS.txt
+            docs/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write       # create the release
+      id-token: write       # sign the build record
+      attestations: write   # store the build record
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Check the files
+        run: sha256sum --check SHA256SUMS.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: LucidIsland.exe
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "v$VERSION" LucidIsland.exe SHA256SUMS.txt --draft --target "$GITHUB_SHA" --title "LucidIsland $VERSION" --notes-file docs/release-notes.md
+          gh release edit "v$VERSION" --draft=false --latest
