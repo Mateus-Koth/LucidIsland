@@ -1,8 +1,0 @@
-*.o
-*.exe
-*.ini
-*.bak
-*.pfx
-*.key
-*.pem
-.env*
