@@ -5,7 +5,7 @@
 // Texto desenhado pelo DirectWrite, o mesmo do Windows. Como o vidro e opaco por dentro, da para usar ClearType:
 // cada pixel guarda a cobertura separada de vermelho, verde e azul, o que deixa a letra bem mais nitida.
 struct TextEngine : IDWriteTextRenderer {
-    IDWriteFactory* f = 0; IDWriteGdiInterop* gi = 0; IDWriteBitmapRenderTarget* rt = 0; IDWriteRenderingParams* pr = 0; int rw = 0, rh = 0; bool lcd = true, snap = true; wstring fam; std::map<int, IDWriteTextFormat*> fmts; COLORREF ink = 0; std::mutex m; HDC cdc = 0; HBITMAP cbm = 0; uint32_t* bits = 0; int cw = 0, ch = 0;
+    IDWriteFactory* f = 0; IDWriteGdiInterop* gi = 0; IDWriteBitmapRenderTarget* rt = 0; IDWriteRenderingParams* pr = 0; int rw = 0, rh = 0; bool lcd = true, snap = true, tall = false; wstring fam; std::map<int, IDWriteTextFormat*> fmts; COLORREF ink = 0; std::mutex m; HDC cdc = 0; HBITMAP cbm = 0; uint32_t* bits = 0; int cw = 0, ch = 0;
     HRESULT WINAPI QueryInterface(REFIID r, void** p) override { if (r == __uuidof(IUnknown) || r == __uuidof(IDWritePixelSnapping) || r == __uuidof(IDWriteTextRenderer)) { *p = this; return S_OK; } *p = 0; return E_NOINTERFACE; }
     ULONG WINAPI AddRef() override { return 2; } ULONG WINAPI Release() override { return 1; }
     HRESULT WINAPI IsPixelSnappingDisabled(void*, BOOL* d) override { *d = FALSE; return S_OK; }
@@ -16,13 +16,13 @@ struct TextEngine : IDWriteTextRenderer {
     HRESULT WINAPI DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*, IUnknown*) override { return S_OK; }
     HRESULT WINAPI DrawInlineObject(void* c, FLOAT x, FLOAT y, IDWriteInlineObject* o, BOOL s, BOOL r, IUnknown* e) override { return o->Draw(c, this, x, y, s, r, e); }
 
-    void setup(float scale) {      // chamada ao abrir e quando a escala ou o monitor mudam
-        std::lock_guard<std::mutex> l(m); if (!f && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&f))) { f = 0; return; } if (!gi && FAILED(f->GetGdiInterop(&gi))) { gi = 0; return; }
+    void setup(float scale, HMONITOR mon, bool tall) {      // chamada ao abrir e quando a escala ou o monitor mudam; monitor em pe nao usa ClearType
+        std::lock_guard<std::mutex> l(m); this->tall = tall; if (!f && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&f))) { f = 0; return; } if (!gi && FAILED(f->GetGdiInterop(&gi))) { gi = 0; return; }
         for (auto& p : fmts) p.second->Release(); fmts.clear(); cache.clear(); cached = 0; if (rt) { rt->Release(); rt = 0; } if (pr) { pr->Release(); pr = 0; }
-        BOOL sm = TRUE; UINT ty = 2; SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &sm, 0); SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &ty, 0); lcd = sm && ty == 2 && GetSystemMetrics(SM_CXSCREEN) >= GetSystemMetrics(SM_CYSCREEN);      // respeita a escolha da pessoa no Windows
+        BOOL sm = TRUE; UINT ty = 2; SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &sm, 0); SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &ty, 0); lcd = sm && ty == 2 && !tall;      // respeita a escolha da pessoa no Windows
         snap = scale < 1.45f; Com<IDWriteFontCollection> fc; f->GetSystemFontCollection(&fc, FALSE); fam = L"Segoe UI";
         auto has = [&](const wchar_t* n) { UINT32 i; BOOL ok = FALSE; return fc.p && SUCCEEDED(fc->FindFamilyName(n, &i, &ok)) && ok; }; for (auto n : { snap ? L"Segoe UI" : L"Segoe UI Variable Text", L"Segoe UI", L"Open Sans", L"Arial" }) if (has(n)) { fam = n; break; }     // em escalas menores a Segoe UI, ajustada pixel a pixel, e a mais nitida
-        Com<IDWriteRenderingParams> b; if (SUCCEEDED(f->CreateMonitorRenderingParams(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &b)) && b.p) f->CreateCustomRenderingParams(b->GetGamma(), std::clamp(b->GetEnhancedContrast() + .25f, .6f, 1.f), !lcd ? 0 : _wgetenv(L"ILHAS_LCD") ? 1 : b->GetClearTypeLevel(), b->GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_FLAT && lcd ? DWRITE_PIXEL_GEOMETRY_RGB : b->GetPixelGeometry(), DWRITE_RENDERING_MODE_DEFAULT, &pr);
+        Com<IDWriteRenderingParams> b; if (SUCCEEDED(f->CreateMonitorRenderingParams(mon, &b)) && b.p) f->CreateCustomRenderingParams(b->GetGamma(), std::clamp(b->GetEnhancedContrast() + .25f, .6f, 1.f), !lcd ? 0 : _wgetenv(L"ILHAS_LCD") ? 1 : b->GetClearTypeLevel(), b->GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_FLAT && lcd ? DWRITE_PIXEL_GEOMETRY_RGB : b->GetPixelGeometry(), DWRITE_RENDERING_MODE_DEFAULT, &pr);
         if (!pr) f->CreateRenderingParams(&pr);
     }
     float px(float p) const { return snap ? std::round(p) : p; }
@@ -55,4 +55,5 @@ struct TextEngine : IDWriteTextRenderer {
     }
     ~TextEngine() {}
 };
-static TextEngine TX;
+static TextEngine texts[6]; static TextEngine* txp = &texts[0];      // um por tipo de monitor: nitidez e escala mudam de uma tela para outra
+#define TX (*txp)

@@ -59,6 +59,24 @@ struct Tray {
         ChangeWindowMessageFilterEx(host, WM_COPYDATA, MSGFLT_ALLOW, 0); front();
         SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0);   // pede que os programas registrem os icones de novo
     }
+    // Um programa que abre no instante em que a barra do Windows esta na frente registra o icone so nela, e aqui ele nao aparece.
+    // Entao, de tempos em tempos e ao abrir a bandeja, pede de novo o icone so de quem esta aberto e faltando.
+    std::atomic<bool> busy{ false }; std::map<DWORD, std::pair<int, ULONGLONG>> asked;      // asked: quantas vezes e quando cada programa foi chamado (so o ajudante usa)
+    static wstring fileOf(wstring p) { size_t q = p.find_last_of(L"\\/"); if (q != wstring::npos) p = p.substr(q + 1); if (!p.empty()) CharLowerBuffW(&p[0], (DWORD)p.size()); return p; }
+    static vector<wstring> known() {      // o Windows 11 anota quais programas ja mostraram icone na bandeja; so o nome do arquivo importa, porque a pasta muda a cada atualizacao
+        vector<wstring> v; HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &k)) return v;
+        wchar_t n[128], p[1024]; DWORD c = 128; for (DWORD i = 0; i < 4000 && !RegEnumKeyExW(k, i, n, &c, 0, 0, 0, 0); i++, c = 128) { DWORD z = sizeof p; if (!RegGetValueW(k, n, L"ExecutablePath", RRF_RT_REG_SZ, 0, p, &z)) v.push_back(fileOf(p)); } RegCloseKey(k); return v;
+    }
+    void chase() {
+        if (busy.exchange(true)) return; vector<DWORD> have{ GetCurrentProcessId() }; DWORD p; for (auto& i : icons) if (GetWindowThreadProcessId(i.h, &p)) have.push_back(p); if (HWND r = real()) if (GetWindowThreadProcessId(r, &p)) have.push_back(p);
+        std::thread([this, have] {
+            static const UINT ask = RegisterWindowMessageW(L"TaskbarCreated"); std::map<DWORD, vector<HWND>> w; auto put = [&](HWND h) { DWORD p = 0; if (GetWindowThreadProcessId(h, &p) && std::find(have.begin(), have.end(), p) == have.end()) w[p].push_back(h); };
+            EnumWindows([](HWND h, LPARAM l) -> BOOL { (*(decltype(put)*)l)(h); return TRUE; }, (LPARAM)&put); int n = 0; for (HWND h = 0; n < 20000 && (h = FindWindowExW(HWND_MESSAGE, h, 0, 0)); n++) put(h);
+            for (auto i = asked.begin(); i != asked.end();) if (w.count(i->first)) ++i; else i = asked.erase(i); auto list = known(); ULONGLONG t = GetTickCount64();
+            for (auto& q : w) { auto& a = asked[q.first]; if (a.first >= (list.empty() ? 2 : 6) || (a.first && t - a.second < 4000)) continue; if (!list.empty() && std::find(list.begin(), list.end(), fileOf(exeOf(q.first))) == list.end()) continue; a = { a.first + 1, t }; for (HWND h : q.second) SendNotifyMessageW(h, ask, 0, 0); }
+            busy = false;
+        }).detach();
+    }
     void front() { if (host && FindWindowW(L"Shell_TrayWnd", 0) != host) SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
     void stop() { if (host) DestroyWindow(host); host = 0; }
     vector<TrayIcon*> visible() { icons.erase(std::remove_if(icons.begin(), icons.end(), [](TrayIcon& t) { return !IsWindow(t.h); }), icons.end()); vector<TrayIcon*> v; for (auto& i : icons) if (!i.hidden && i.s.ok()) v.push_back(&i); return v; }

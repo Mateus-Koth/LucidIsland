@@ -5,9 +5,9 @@ struct Ui {
     enum T { TITLE, HEAD, NOTE, GROUP, SLIDER, TOGGLE, SEG, SWATCH, HUE, CARD, BTN, PICK };
     struct Ctl { T t; wstring label, note; float x = 0, y = 0, w = 0, h = 0; float Cfg::*v = 0; float lo = 0, hi = 1; int unit = 0; bool geo = false, demo = false, on = false, primary = false; vector<wstring> opts; std::function<int()> cur; std::function<void(int)> pick; std::function<void()> fn, del; int id = 0; bool focusable() const { return t >= SLIDER; } };
     struct Pal { Gdiplus::Color bg, side, card, line, text, dim, track, accent, onAccent, hover; bool dark; } p;
-    HWND h = 0; float Z = 1; int tab = 0, W = 0, H = 0; float scroll = 0, full = 0; vector<Ctl> c; int hot = -1, drag = -1, focus = -1; bool keys = false; Dib back; std::map<int, Sprite> thumbs; wstring status; float statusT = 0;
+    HWND h = 0; float Z = 1; int tab = 0, W = 0, H = 0; float scroll = 0, full = 0; vector<Ctl> c; int hot = -1, drag = -1, focus = -1; bool keys = false; Dib back; std::map<int, Sprite> thumbs; wstring status; double statusT = 0;
     static constexpr float SW = 196, PAD = 30; static constexpr int QUIT = -30; float cw() const { return W / Z - SW - 2 * PAD; }
-    enum { NT = 8 }; static const wchar_t* tabName(int i) { static const wchar_t* n[] = { L"Estilos", L"Forma", L"\u00CDcones e mouse", L"Vidro e cor", L"Itens", L"Pr\u00E9vias e som", L"Autom\u00E1tico", L"Sistema" }; return TL(n[i]); }
+    enum { NT = 9 }; static const wchar_t* tabName(int i) { static const wchar_t* n[] = { L"Estilos", L"Forma", L"\u00CDcones e mouse", L"Vidro e cor", L"Itens", L"Pr\u00E9vias e som", L"Autom\u00E1tico", L"Monitores", L"Sistema" }; return TL(n[i]); }
 
     void palette() {
         DWORD lt = 1, n = 4; RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, 0, &lt, &n); auto C = [](DWORD x) { return Gdiplus::Color(0xFF000000 | x); };
@@ -47,6 +47,7 @@ struct Ui {
             y += 8; add(NOTE, cfg.aut > 1.5f ? TL(L"A cor est\u00E1 seguindo o papel de parede. Escolha uma aqui para voltar a ficar fixa.") : TL(L"A cor aparece mais com menos transpar\u00EAncia."), 26);
         } else if (tab == 4) {
             open_(); tg(TL(L"Bot\u00E3o Iniciar"), L"", &Cfg::start, true); if (cfg.start > .5f) { Ctl& s = add(SEG, TL(L"\u00CDcone do Iniciar"), 56); s.opts = { L"Windows", TL(L"Pontos") }; s.cur = [] { return cfg.logo > .5f ? 0 : 1; }; s.pick = [](int i) { cfg.logo = i == 0; apply(true); commit(); }; } close_(); head(TL(L"Ilha da direita")); open_(); tg(TL(L"Seta da bandeja"), L"", &Cfg::chev, true); tg(TL(L"Rede"), L"", &Cfg::net, true); tg(L"Volume", L"", &Cfg::vol, true); tg(TL(L"Bateria"), L"", &Cfg::bat, true); tg(TL(L"Data embaixo da hora"), L"", &Cfg::date, true); close_();
+            head(TL(L"Calend\u00E1rio")); open_(); tg(TL(L"Calend\u00E1rio de vidro"), TL(L"Abre ao clicar na hora. Desligado, abre o painel do Windows."), &Cfg::cal, false); if (cfg.cal > .5f) { Ctl& s = add(SEG, TL(L"A semana come\u00E7a"), 56); s.opts = { TL(L"Autom\u00E1tico"), TL(L"Domingo"), TL(L"Segunda") }; s.cur = [] { return (int)cfg.week; }; s.pick = [](int i) { cfg.week = (float)i; commit(); }; } close_();
         } else if (tab == 5) {
             open_(); tg(TL(L"Pr\u00E9via das janelas"), TL(L"Miniaturas ao vivo ao passar o mouse em um app aberto."), &Cfg::peek, false, [] { if (cfg.peek < .5f) peek.hide(); }); if (cfg.peek > .5f) { sl(TL(L"Tamanho"), &Cfg::peekSize, 2, false); sl(TL(L"Tempo para aparecer"), &Cfg::peekWait, 4, false); } close_();
             head(TL(L"Painel de som")); open_(); tg(TL(L"Escolher a sa\u00EDda de som"), TL(L"Trocar entre caixa, fone e TV no painel do volume."), &Cfg::outs, false); tg(TL(L"Volume de cada app"), TL(L"Um controle para cada app que usa o som."), &Cfg::mix, false); close_();
@@ -57,6 +58,10 @@ struct Ui {
                 open_(); picker(TL(L"Estilo do dia"), &Cfg::dayP); picker(TL(L"Estilo da noite"), &Cfg::nightP); close_(); y += 8; add(NOTE, TL(L"\u201CMeu estilo\u201D \u00E9 o ajuste que voc\u00EA montou nas outras abas."), 26);
             } else if (cfg.aut > 1.5f) { sl(TL(L"Intensidade da cor"), &Cfg::tint, 0, false); close_(); y += 8; add(NOTE, TL(L"O vidro acompanha a cor principal do papel de parede e muda junto com ele."), 26); }
             else { close_(); y += 8; add(NOTE, TL(L"Troque de estilo sozinho pelo hor\u00E1rio, ou siga a cor do papel de parede."), 26); }
+        } else if (tab == 7) {
+            open_(); { Ctl& s = add(SEG, TL(L"Nos outros monitores"), 56); s.opts = { TL(L"Desligado"), TL(L"Tudo"), TL(L"S\u00F3 apps"), TL(L"S\u00F3 a hora") }; s.cur = [] { return (int)cfg.mons; }; s.pick = [](int i) { setMons(i); }; }
+            if (cfg.mons > .5f && cfg.mons < 2.5f) { Ctl& s = add(SEG, TL(L"Apps em cada tela"), 56); s.opts = { TL(L"Todos"), TL(L"S\u00F3 os da tela") }; s.cur = [] { return cfg.monApps > .5f ? 1 : 0; }; s.pick = [](int i) { cfg.monApps = (float)i; syncApps(); commit(); }; } close_(); y += 8;
+            add(NOTE, cfg.mons < .5f ? TL(L"Desligado, a barra do Windows continua nos outros monitores.") : found < 2 ? TL(L"S\u00F3 h\u00E1 um monitor ligado agora. As ilhas aparecem no outro assim que voc\u00EA ligar.") : TL(L"Com jogo em tela cheia em um monitor, as ilhas do outro continuam."), 26);
         } else {
             open_(); { Ctl& g = add(SEG, TL(L"Idioma"), 56); g.opts = { langName(0), langName(1), langName(2), langName(3) }; g.cur = [] { return (int)cfg.lang; }; g.pick = [](int i) { setLang(i); }; } close_(); y += 14;
             open_(); Ctl& a = add(TOGGLE, TL(L"Abrir ao iniciar o Windows"), 60); a.note = TL(L"Arquivo: ") + myPath(); a.on = autostart(); a.fn = [this] { if (!setAutostart(!autostart())) say(TL(L"O Windows n\u00E3o deixou gravar essa op\u00E7\u00E3o")); };
@@ -83,7 +88,7 @@ struct Ui {
     const Sprite& thumb(int id, int w, int hh, float zoom = .56f) {
         auto& t = thumbs[zoom < .5f ? id + 1000 : id]; if (t.w == w && t.h == hh) return t; needWall(); t = Sprite(); t.w = w; t.h = hh; t.px.assign((size_t)w * hh, 0); Cfg k = cfg; if (id < 100) k = presetCfg(cfg, id); else if (!readCfg(ini(), sec(id).c_str(), k, MINE)) return t;
         float s = Z * zoom; Glass g; float ih = k.height * s, iw = (4 * (k.icon + k.gap) + 12) * s; g.shape(w, hh, std::round((w - iw) / 2), std::round(hh - ih - (k.margin + 14) * s), std::round(iw), std::round(ih), ih / 2 * k.round, s * 1.25f);
-        for (int j = 0; j < hh; j++) for (int i = 0; i < w; i++) g.raw[(size_t)j * w + i] = wall.px[(size_t)std::clamp(wall.h - hh + j, 0, wall.h - 1) * wall.w + std::clamp(wall.w / 2 - w / 2 + i, 0, wall.w - 1)];
+        for (int j = 0; j < hh; j++) for (int i = 0; i < w; i++) g.raw[(size_t)j * w + i] = walls[BI].px[(size_t)std::clamp(walls[BI].h - hh + j, 0, walls[BI].h - 1) * walls[BI].w + std::clamp(walls[BI].w / 2 - w / 2 + i, 0, walls[BI].w - 1)];
         Style st = styleOf(k); g.blurRaw(st.blur * s); float D = g.lum * (1 - st.opac * .8f) + st.opac * .8f * (st.neutral ? g.lum : .2126f * st.r + .7152f * st.g + .0722f * st.b) > .57f; g.build(st, D, 1); g.begin();
         static const uint32_t col[] = { 0x4C9DFF, 0xFF6B5E, 0x35C46A, 0xFFB02E }; float cy = g.sy + g.sh / 2, x = g.sx + 6 * s, slot = (k.icon + k.gap) * s;
         for (int i = 0; i < 4; i++) { float q = k.icon * s * (i == 1 ? 1 + (k.zoom - 1) * .55f : .92f), gx = x + slot * (i + .5f); g.dot(gx, cy - (i == 1 ? (q - k.icon * s) / 2 : 0), q, q, 1, D, col[i], true); }
@@ -107,7 +112,7 @@ struct Ui {
         float VW = W / Z, VH = H / Z; fill(p.bg, SW, 0, VW - SW + 20, VH + 20, 12);
         for (int i = 0; i < NT; i++) { float ty = 14 + i * 40.f; bool on = i == tab, hv = hot == -10 - i; if (on || hv) fill(on ? p.card : p.hover, 10, ty, SW - 20, 36, 8); if (on) fill(p.accent, 10, ty + 10, 3, 16, 1.5f); tx(tabName(i), 14, on, on ? p.text : p.dim, 24, ty, SW - 40, 36); if (keys && focus == -10 - i) ring(p.accent, 10, ty, SW - 20, 36, 8, 2); }
         { bool hv = hot == QUIT; float qy = VH - 80; fill(hv ? p.accent : p.card, 10, qy, SW - 20, 36, 8); tx(TL(L"Fechar o LucidIsland"), 13.5f, false, hv ? p.onAccent : p.text, 10, qy, SW - 20, 36, 1); if (keys && focus == QUIT) ring(p.accent, 10, qy, SW - 20, 36, 8, 2); }
-        tx(statusT > secs() ? status : L"LucidIsland 2.0", 12, false, p.dim, 24, VH - 36, SW - 34, 24);
+        tx(statusT > secs() ? status : L"LucidIsland 2.2.1", 12, false, p.dim, 24, VH - 36, SW - 34, 24);
         g.SetClip(RectF(SW, 0, VW - SW, VH)); g.TranslateTransform(SW + PAD, 22 - scroll); ox = SW + PAD; oy = 22 - scroll; body = true; int row = -1;
         for (size_t i = 0; i < c.size(); i++) {
             Ctl& k = c[i]; if (k.y + k.h - scroll < -40 || k.y - scroll > VH) continue; bool hv = hot == (int)i || drag == (int)i, inG = row >= 0 && k.y < c[row].y + c[row].h; float x = k.x, y = k.y, w = k.w, h = k.h; if (inG && k.t != GROUP) { x += 16; w -= 32; if (k.y > c[row].y + 6) { SolidBrush b(p.line); g.FillRectangle(&b, x, y, w, 1.f); } }
@@ -187,7 +192,7 @@ struct Ui {
         needWall(); Z = S; DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME; RECT a{ 0, 0, px(884), px(616) }; AdjustWindowRectExForDpi(&a, st, FALSE, 0, (UINT)(96 * S)); int w = a.right - a.left, hh = a.bottom - a.top, availH = MON.bottom - MON.top - px(cfg.height + 2 * cfg.margin + std::max(0.f, cfg.icon * (cfg.zoom - 1))) - px(16), availW = MON.right - MON.left - px(24); w = std::min(w, availW); hh = std::min(hh, availH);
         h = CreateWindowExW(0, L"IlhasPersonalizar", APP, st, MON.left + (MON.right - MON.left - w) / 2, MON.top + px(8) + (availH - hh) / 2, w, hh, 0, 0, HI, 0); if (!h) return; uiWnd = h; onSaved = [](bool ok) { if (!ok) ui_say(TL(L"N\u00E3o foi poss\u00EDvel gravar os ajustes")); else ui_say(TL(L"Ajustes salvos")); }; palette(); size(); ShowWindow(h, SW_SHOW); SetForegroundWindow(h); refreshAt = now() + 40;
     }
-    void closed() { onSaved = 0; if (dock.s.excluded && !testing) dropWall(); h = uiWnd = 0; back.free(); thumbs.clear(); words.clear(); c.clear(); drag = hot = focus = -1; keys = false; saveCfg(); refreshAt = now() + 40; slowAt = 0; }
+    void closed() { onSaved = 0; if (B->dock.s.excluded && !testing) dropWall(); h = uiWnd = 0; back.free(); thumbs.clear(); words.clear(); c.clear(); drag = hot = focus = -1; keys = false; saveCfg(); refreshAt = now() + 40; slowAt = 0; }
 } ui;
 static void openUi() { ui.open(); }
 static void ui_say(const wchar_t* s) { if (ui.h) { ui.say(s); ui.redraw(); } }
@@ -197,7 +202,7 @@ LRESULT CALLBACK Ui::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_PAINT: { PAINTSTRUCT q; HDC d = BeginPaint(h, &q); u.paint(d); EndPaint(h, &q); } return 0;
     case WM_ERASEBKGND: return 1;
     case WM_SIZE: if (w != SIZE_MINIMIZED) u.size(); return 0;
-    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = POINT{ px(760), px(420) }; return 0;
+    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = POINT{ px(760), px(500) }; return 0;
     case WM_DPICHANGED: { u.Z = HIWORD(w) / 96.f; u.thumbs.clear(); RECT* r = (RECT*)l; SetWindowPos(h, 0, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); u.size(); } return 0;
     case WM_SETTINGCHANGE: u.palette(); u.redraw(); return 0;
     case WM_MOUSEMOVE: { TRACKMOUSEEVENT t{ sizeof t, TME_LEAVE, h, 0 }; TrackMouseEvent(&t); if (u.drag >= 0) { u.at(u.drag, x, false); return 0; } int i = u.hit(x, y); if (i != u.hot) { u.hot = i; u.redraw(); } } return 0;

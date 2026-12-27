@@ -4,7 +4,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 struct Dup {
-    ID3D11Device* dev = 0; ID3D11DeviceContext* ctx = 0; IDXGIOutput1* out = 0; IDXGIOutputDuplication* d = 0; ID3D11Texture2D *stg = 0, *tex = 0; int sw = 0, sh = 0, fails = 0, trial = 0; bool bad = false, held = false, first = false, all = false; float retry = 0; RECT mon{}; vector<RECT> hit; vector<BYTE> meta;
+    ID3D11Device* dev = 0; ID3D11DeviceContext* ctx = 0; IDXGIOutput1* out = 0; IDXGIOutputDuplication* d = 0; ID3D11Texture2D *stg = 0, *tex = 0; int sw = 0, sh = 0, fails = 0, trial = 0; bool bad = false, held = false, first = false, all = false; double retry = 0; RECT mon{}; vector<RECT> hit; vector<BYTE> meta;
     template <class T> static void rel(T*& p) { if (p) { p->Release(); p = 0; } }
     void done() { rel(tex); if (held && d) d->ReleaseFrame(); held = false; }
     void drop() { done(); rel(d); }                                    // para de observar a tela
@@ -12,13 +12,13 @@ struct Dup {
     bool device(HMONITOR m) {
         static auto mk = (HRESULT(WINAPI*)(REFIID, void**))(void*)GetProcAddress(LoadLibraryExW(L"dxgi.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32), "CreateDXGIFactory1"); static auto dv = (PFN_D3D11_CREATE_DEVICE)(void*)GetProcAddress(LoadLibraryExW(L"d3d11.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32), "D3D11CreateDevice"); if (!mk || !dv) return false;
         IDXGIFactory1* f = 0; if (FAILED(mk(__uuidof(IDXGIFactory1), (void**)&f)) || !f) return false; bool ok = false; IDXGIAdapter1* a = 0;
-        for (UINT i = 0; !ok && f->EnumAdapters1(i, &a) == S_OK; i++) {      // a placa que esta ligada na tela principal (em notebook costuma ser a integrada)
+        for (UINT i = 0; !ok && f->EnumAdapters1(i, &a) == S_OK; i++) {      // a placa que esta ligada nesta tela (em notebook a principal costuma ser a integrada)
             IDXGIOutput* o = 0; for (UINT j = 0; !ok && a->EnumOutputs(j, &o) == S_OK; j++) { DXGI_OUTPUT_DESC q{}; if (SUCCEEDED(o->GetDesc(&q)) && q.Monitor == m && q.Rotation <= DXGI_MODE_ROTATION_IDENTITY && SUCCEEDED(o->QueryInterface(__uuidof(IDXGIOutput1), (void**)&out)) && SUCCEEDED(dv(a, D3D_DRIVER_TYPE_UNKNOWN, 0, D3D11_CREATE_DEVICE_SINGLETHREADED, 0, 0, D3D11_SDK_VERSION, &dev, 0, &ctx))) { mon = q.DesktopCoordinates; ok = true; } else { rel(out); rel(dev); rel(ctx); } o->Release(); }
             a->Release();
         }
         f->Release(); return ok;
     }
-    bool open(HMONITOR m, float t) {
+    bool open(HMONITOR m, double t) {
         if (d) return true; if (bad || t < retry) return false; if (!dev && !device(m)) { bad = true; return false; }
         HRESULT h = out->DuplicateOutput(dev, &d); if (FAILED(h) || !d) { d = 0; retry = t + 1; if (h != DXGI_ERROR_ACCESS_LOST && h != E_ACCESSDENIED && ++fails >= 3) { bad = true; } close(); return false; }      // tela de senha ou troca de modo: tenta de novo daqui a pouco
         DXGI_OUTDUPL_DESC q{}; d->GetDesc(&q); if (q.ModeDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) { bad = true; close(); return false; } first = true; return true;

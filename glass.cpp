@@ -94,7 +94,7 @@ void Glass::blurRaw(float rad, bool wide) {
     if (r <= 0) for (int y = 0; y < h; y++) memcpy(&blr[o + (size_t)y * W], &raw[o + (size_t)y * W], (size_t)n * 4);
     else {
         static std::vector<uint32_t> t2, ln; t2.resize(raw.size()); int L = n + 2 * r + 2; ln.resize((size_t)L * 4); uint32_t *l[4] = { &ln[r + 1], &ln[(size_t)L + r + 1], &ln[(size_t)L * 2 + r + 1], &ln[(size_t)L * 3 + r + 1] };
-        auto pad = [&](uint32_t* p) { for (int i = 1; i <= r + 1; i++) { p[-i] = p[0]; if (i <= r + 1) p[n - 1 + i] = p[n - 1]; } }; std::vector<uint32_t>& d0 = P & 1 ? t2 : blr;
+        auto pad = [&](uint32_t* p) { for (int i = 1; i <= r + 1; i++) { p[-i] = p[0]; p[n - 1 + i] = p[n - 1]; } }; std::vector<uint32_t>& d0 = P & 1 ? t2 : blr;
         for (int y = 0; y < h; y += 2) {
             int y2 = min(y + 1, h - 1); memcpy(l[0], &raw[o + (size_t)y * W], (size_t)n * 4); memcpy(l[1], &raw[o + (size_t)y2 * W], (size_t)n * 4); int c = 0;
             for (int p = 0; p < P; p++, c ^= 2) { pad(l[c]); pad(l[c + 1]); boxH2(l[c], l[c + 1], l[c ^ 2], l[(c ^ 2) + 1], n, r); } memcpy(&d0[o + (size_t)y * W], l[c], (size_t)n * 4); memcpy(&d0[o + (size_t)y2 * W], l[c + 1], (size_t)n * 4);
@@ -204,11 +204,11 @@ void Glass::sprite(const Sprite& s, float cx, float cy, float scale, float al, f
     int x0 = max(0, (int)std::floor(ox)), x1 = min(W, (int)std::ceil(ox + w)), y0 = max(0, (int)std::floor(oy)), y1 = min(H, (int)std::ceil(oy + h));
     float tint = lerp(255, 22, dark), inv = 1 / scale;
     if (scale == 1) {      // tamanho natural: sem interpolar e pulando o que e transparente
-        int dx0 = (int)ox, dy0 = (int)oy, T = (int)(tint + .5f), K = (int)(al * 256 + .5f);
+        int dx0 = (int)ox, dy0 = (int)oy, T = (int)(tint + .5f), K0 = (int)(al * 256 + .5f), K = K0; x0 = max(x0, c0); x1 = min(x1, c1);
         for (int y = y0; y < y1; y++) {
             const uint32_t* sp = &s.px[(size_t)(y - dy0) * s.w]; uint32_t* o = &out[(size_t)y * W];
             for (int x = x0; x < x1; x++) {
-                uint32_t p = sp[x - dx0]; if (!p) continue; uint32_t q = o[x]; int A = (int)(p >> 24) * K >> 8, r0 = q >> 16 & 255, g0 = q >> 8 & 255, b0 = q & 255;
+                uint32_t p = sp[x - dx0]; if (!p) continue; if (soft) K = K0 * min(soft, min(x - c0, c1 - 1 - x)) / soft; uint32_t q = o[x]; int A = (int)(p >> 24) * K >> 8, r0 = q >> 16 & 255, g0 = q >> 8 & 255, b0 = q & 255;
                 if (s.lcd) { int r = (int)(p >> 16 & 255) * K >> 8, g = (int)(p >> 8 & 255) * K >> 8, b = (int)(p & 255) * K >> 8; r0 += (T - r0) * r / 255; g0 += (T - g0) * g / 255; b0 += (T - b0) * b / 255; o[x] = max(q >> 24, (uint32_t)A) << 24 | (uint32_t)r0 << 16 | (uint32_t)g0 << 8 | (uint32_t)b0; continue; }
                 int ia = 255 - A, r, g, b; if (s.mask) r = g = b = T * A / 255; else { r = (int)(p >> 16 & 255) * K >> 8; g = (int)(p >> 8 & 255) * K >> 8; b = (int)(p & 255) * K >> 8; }
                 o[x] = (uint32_t)min(A + (int)(q >> 24) * ia / 255, 255) << 24 | (uint32_t)min(r + r0 * ia / 255, 255) << 16 | (uint32_t)min(g + g0 * ia / 255, 255) << 8 | (uint32_t)min(b + b0 * ia / 255, 255);

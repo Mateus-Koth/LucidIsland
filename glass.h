@@ -52,6 +52,7 @@ struct Glass {
     void blurRaw(float radiusPx, bool wide = true);
     void release();
     void build(const Style& s, float dark, float extraRefr, int x0 = 0, int x1 = 1 << 30, bool rimOnly = false);  // dark: 0 = conteudo claro, 1 = conteudo escuro
+    int c0 = 0, c1 = 1 << 30, soft = 0;      // recorte lateral das figuras em tamanho natural, com a borda suave
     void begin() { out = base; }
     void light(const Light& l, float dark);
     void pill(const Pill& p, float dark);

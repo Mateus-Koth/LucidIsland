@@ -14,17 +14,26 @@
 
 static const wchar_t *APP = L"LucidIsland", *OLD = L"Ilhas";      // OLD: nome ate a versao 1.9. As janelas e o mutex mantem o nome interno antigo para uma versao nova assumir o lugar da velha
 static HINSTANCE HI; static HWND ctrl; static ULONG_PTR gdip;
-static float S = 1; static RECT MON; static bool testing, live = false, quitting;
-static Apps apps; static SysMon mon_; static Bright bright; static Bluetooth bt; static Mixer mixer; static int page = 0; static bool btWait = false, statInk = false; static float btAt = 0; static const int QUICK = -30; static float brightAt = 0; static SysState sys; static Tray tray;
+static float S = 1; static RECT MON; static bool testing, live = false, quitting;      // S e MON: escala e area da tela em uso agora (ver Use)
+// Cada monitor tem o seu par de ilhas. A tela 0 e sempre a principal; as outras so existem com um segundo monitor ligado.
+enum { MAXB = 6 }; static int BI = 0;
+struct Scr { bool on = false, asleep = false, shown = false, late = false, reg = false, ink = false, tall = false; RECT mon{}; float S = 1; int hz = 60; HMONITOR hm = 0; HWND aux = 0, game = 0; TextEngine* tx = &texts[0]; wstring last; };
+static Scr scr[MAXB];
+struct Use { int o; explicit Use(int i) : o(BI) { set(i); } ~Use() { set(o); } static void set(int i); };      // troca a tela em uso e volta ao sair do bloco
+template <class F> static void each(F f, bool awake = false) { for (int i = 0; i < MAXB; i++) if (scr[i].on && !(awake && scr[i].asleep)) { Use u(i); f(); } }
+static bool several() { for (int i = 1; i < MAXB; i++) if (scr[i].on) return true; return false; }
+static int found = 1;      // monitores ligados
+static int screenAt(int x, int y) { for (int i = 0; i < MAXB; i++) if (scr[i].on && PtInRect(&scr[i].mon, POINT{ x, y })) return i; return 0; }
+static Apps apps; static SysMon mon_; static Bright bright; static Bluetooth bt; static Mixer mixer; static int page = 0; static bool btWait = false; static double btAt = 0; static const int QUICK = -30; static double brightAt = 0; static SysState sys; static Tray tray;
 static HWND lastFg = 0; static ULONGLONG refreshAt = 0;
 enum Mode { NORMAL, LIGHT, SLEEP }; static std::atomic<Mode> mode{ NORMAL };      // LIGHT: jogo em janela; SLEEP: jogo em tela cheia, tudo parado
-static std::atomic<HWND> moving{ (HWND)0 }; static std::atomic<float> boostT{ -99.f }, capReq{ 0.f }; static float wakeT = 0, slowAt = 0; static HWND gameWnd = 0;
-static std::atomic<bool> rtGo{ false }, posted{ false }; static std::atomic<float> rtGap{ 1 / 60.f }; static bool inMove = false; static float fpsSeen = 0;      // vidro em tempo real: a thread de captura so le estes valores
+static std::atomic<HWND> moving{ (HWND)0 }; static std::atomic<double> boostT{ -99. }, capReq{ 0. }; static double wakeT = 0, slowAt = 0;
+static std::atomic<bool> rtGo{ false }, posted{ false }; static bool inMove = false; static float fpsSeen = 0;      // vidro em tempo real: a thread de captura so le estes valores
 static inline int px(float d) { return (int)std::lround(d * S); }
 static ULONGLONG now() { return GetTickCount64(); }
-static float secs() { static LARGE_INTEGER f, z; if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&z); } LARGE_INTEGER c; QueryPerformanceCounter(&c); return (float)((double)(c.QuadPart - z.QuadPart) / f.QuadPart); }
+static double secs() { static LARGE_INTEGER f, z; if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&z); } LARGE_INTEGER c; QueryPerformanceCounter(&c); return (double)(c.QuadPart - z.QuadPart) / f.QuadPart; }      // double: em float, depois de um dia ligado o relogio andaria aos saltos
 
-static void wakeAt(float t) { if (t < wakeT) wakeT = t; }
+static void wakeAt(double t) { if (t < wakeT) wakeT = t; }
 static void boost();
 // Modo eficiencia do Windows: nucleos economicos e timer comum. A prioridade continua normal de proposito,
 // porque outros programas esperam resposta quando atualizam icones da bandeja.
@@ -32,7 +41,7 @@ static void efficiency(bool on) {
     struct { ULONG v, mask, state; } p{ 1, on ? 5u : 0u, on ? 5u : 0u }; static auto f = (BOOL(WINAPI*)(HANDLE, int, void*, DWORD))(void*)GetProcAddress(GetModuleHandleW(L"kernel32"), "SetProcessInformation"); if (f) f(GetCurrentProcess(), 4, &p, sizeof p);
 }
 static void nap(float s); static int hertz = 60;
-static void pace(float t0) {   // acompanha o monitor: um desenho por atualizacao de tela, no maximo ~170 por segundo (60 no modo leve)
+static void pace(double t0, int hertz) {   // acompanha o monitor: um desenho por atualizacao de tela, no maximo ~170 por segundo (60 no modo leve)
     int n = std::max(1, mode == LIGHT ? (int)std::lround(hertz / 60.f) : (int)std::ceil(hertz / 170.f)); for (int i = 0; i < n; i++) DwmFlush(); float u = secs() - t0, lo = .85f * n / hertz; if (u < lo) nap(lo - u);      // DwmFlush pode voltar sem esperar
 }
 static void nap(float s) {   // espera curta e precisa sem acelerar o relogio do sistema inteiro
@@ -93,21 +102,28 @@ static void fixAutostart() {   // o arquivo mudou de pasta: atualiza o caminho s
 }
 
 // ---------------- papel de parede (usado quando a captura ao vivo nao vale) ----------------
-struct Wall { int w = 0, h = 0, top = 0; vector<uint32_t> px; } wall;
-static bool wallStale = true;
+struct Wall { int w = 0, h = 0, top = 0, left = 0; bool stale = true; vector<uint32_t> px; } walls[MAXB];
+static wstring wallFile() {      // o Windows aceita uma imagem para cada monitor
+    wchar_t f[MAX_PATH] = L""; if (several()) {
+        Com<IDesktopWallpaper> d; UINT n = 0; if (SUCCEEDED(CoCreateInstance(__uuidof(DesktopWallpaper), 0, CLSCTX_ALL, IID_PPV_ARGS(&d))) && SUCCEEDED(d->GetMonitorDevicePathCount(&n))) for (UINT i = 0; i < n; i++) {
+            wchar_t *id = 0, *p = 0; RECT r{}; wstring s; if (FAILED(d->GetMonitorDevicePathAt(i, &id)) || !id) continue; if (SUCCEEDED(d->GetMonitorRECT(id, &r)) && EqualRect(&r, &MON) && SUCCEEDED(d->GetWallpaper(id, &p)) && p) { s = p; CoTaskMemFree(p); } CoTaskMemFree(id); if (!s.empty()) return s;
+        }
+    }
+    SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, f, 0); return f;
+}
 static void loadWall() {
-    wallStale = false;
-    using namespace Gdiplus; wall.w = MON.right - MON.left; wall.h = px(170); wall.top = MON.bottom - wall.h; wall.px.assign((size_t)wall.w * wall.h, 0xFF202830);      // so chamada quando alguem precisa: abrir uma foto 4K gasta dezenas de MB
-    wchar_t f[MAX_PATH] = L"", st[8] = L"10"; DWORD n = sizeof st; SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, f, 0); RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallpaperStyle", RRF_RT_REG_SZ, 0, st, &n);
+    using namespace Gdiplus; Wall& wall = walls[BI]; wall.stale = false; wall.w = MON.right - MON.left; wall.h = px(170); wall.top = MON.bottom - wall.h; wall.left = MON.left; wall.px.assign((size_t)wall.w * wall.h, 0xFF202830);      // so chamada quando alguem precisa: abrir uma foto 4K gasta dezenas de MB
+    wchar_t st[8] = L"10"; DWORD n = sizeof st; wstring f = wallFile(); RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallpaperStyle", RRF_RT_REG_SZ, 0, st, &n);
     COLORREF bg = GetSysColor(COLOR_DESKTOP); Bitmap dst(wall.w, wall.h, wall.w * 4, PixelFormat32bppRGB, (BYTE*)wall.px.data()); Graphics g(&dst); g.Clear(Color(GetRValue(bg), GetGValue(bg), GetBValue(bg)));
-    if (!*f) return; Bitmap b(f); if (b.GetLastStatus() != Ok) return;
-    float W = wall.w, H = MON.bottom - MON.top, iw = b.GetWidth(), ih = b.GetHeight(), k = std::max(W / iw, H / ih); int s = _wtoi(st); float kx = k, ky = k;
+    if (f.empty()) return; Bitmap b(f.c_str()); if (b.GetLastStatus() != Ok) return; int s = _wtoi(st); RECT all = MON; if (s == 22) { all.left = GetSystemMetrics(SM_XVIRTUALSCREEN); all.top = GetSystemMetrics(SM_YVIRTUALSCREEN); all.right = all.left + GetSystemMetrics(SM_CXVIRTUALSCREEN); all.bottom = all.top + GetSystemMetrics(SM_CYVIRTUALSCREEN); }      // 22: uma imagem estendida por todas as telas
+    float W = all.right - all.left, H = all.bottom - all.top, iw = b.GetWidth(), ih = b.GetHeight(), k = std::max(W / iw, H / ih), kx = k, ky = k;
     if (s == 2) { kx = W / iw; ky = H / ih; } else if (s == 6) kx = ky = std::min(W / iw, H / ih); else if (s == 0) kx = ky = 1;
-    g.SetInterpolationMode(InterpolationModeHighQualityBilinear); g.DrawImage(&b, RectF((W - iw * kx) / 2, (H - ih * ky) / 2 - (H - wall.h), iw * kx, ih * ky), 0, 0, iw, ih, UnitPixel); g.Flush(FlushIntentionSync);
+    g.SetInterpolationMode(InterpolationModeHighQualityBilinear); g.DrawImage(&b, RectF((W - iw * kx) / 2 + all.left - MON.left, (H - ih * ky) / 2 + all.top - wall.top, iw * kx, ih * ky), 0, 0, iw, ih, UnitPixel); g.Flush(FlushIntentionSync);
 }
 
-static void needWall() { if (wallStale || wall.px.empty()) loadWall(); }
-static void dropWall() { wallStale = true; vector<uint32_t>().swap(wall.px); }
+static void needWall() { if (walls[BI].stale || walls[BI].px.empty()) loadWall(); }
+static void staleWalls() { for (auto& w : walls) w.stale = true; }
+static void dropWall() { staleWalls(); for (auto& w : walls) vector<uint32_t>().swap(w.px); }
 
 // ---------------- superficie de vidro = janela em camadas ----------------
 struct Dib {
@@ -124,19 +140,19 @@ static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
 __attribute__((optimize("O3"))) static bool differs(const uint32_t* s, const uint32_t* o, int n) { uint32_t d = 0; for (int i = 0; i < n; i++) d |= (s[i] ^ o[i]) & 0xFFFFFF; return d; }      // o alfa varia conforme a captura e nao importa
 __attribute__((optimize("O3"))) static void opaque(uint32_t* o, const uint32_t* s, int n) { for (int i = 0; i < n; i++) o[i] = s[i] | 0xFF000000; }
 struct Feed {
-    std::mutex m; RECT rc{}; bool on = false; int w = 0, h = 0, a0 = 0, a1 = 0, b0 = 0, b1 = 0; vector<uint32_t> px; uint32_t epoch = 0; std::atomic<uint32_t> gen{ 0 }, gs[2]{}; float capT = -9, chT = -9, runT = -9;
-    float due(float t) const {       // rapido enquanto muda, espacando ate 1 vez a cada 2 s quando esta parado
-        if (mode == SLEEP) return 1e9f; if (mode == LIGHT) return capT < capReq ? capReq + .12f : 1e9f; float q = t - std::max(chT, boostT.load());
-        if (HWND d = moving) { RECT a, x; if (GetWindowRect(d, &a) && IntersectRect(&x, &a, &rc)) return capT + .031f; if (t - chT > .5f) return std::max(t + .03f, capT + .1f); }       // janela arrastada: enquanto esta longe das ilhas, so olha a posicao dela
+    std::mutex m; RECT rc{}; bool on = false; int w = 0, h = 0, a0 = 0, a1 = 0, b0 = 0, b1 = 0; vector<uint32_t> px; uint32_t epoch = 0; std::atomic<uint32_t> gen{ 0 }, gs[2]{}; double capT = -9, chT = -9, runT = -9;
+    double due(double t) const {       // rapido enquanto muda, espacando ate 1 vez a cada 2 s quando esta parado
+        if (mode == SLEEP) return 1e9; if (mode == LIGHT) return capT < capReq ? capReq + .12 : 1e9; float q = t - std::max(chT, boostT.load());
+        if (HWND d = moving) { RECT a, x; if (GetWindowRect(d, &a) && IntersectRect(&x, &a, &rc)) return capT + .031f; if (t - chT > .5f) return std::max(t + .03, capT + .1); }       // janela arrastada: enquanto esta longe das ilhas, so olha a posicao dela
         if (t - chT < .5f) return capT + (t - runT > 2 ? .066f : .031f); return capT + (q < 2 ? .1f : q < 8 || rtGo ? .3f : q < 40 ? 1.f : 2.f);
     }
     static bool shot(Dib& d, const RECT& r) {
         int W = r.right - r.left, H = r.bottom - r.top; d.size(W, H);
-        if (testing) { int o = _wtoi(_wgetenv(L"ILHAS_TESTE")) == 3 ? (int)(secs() * 90) : 0; for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) d.p[(size_t)j * d.w + i] = wall.px[(size_t)std::clamp((int)r.top + j - wall.top, 0, wall.h - 1) * wall.w + (r.left + i + o) % wall.w]; return true; }
+        if (testing) { int o = _wtoi(_wgetenv(L"ILHAS_TESTE")) == 3 ? (int)(secs() * 90) : 0; const Wall& wall = walls[screenAt((r.left + r.right) / 2, (r.top + r.bottom) / 2)]; for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) d.p[(size_t)j * d.w + i] = wall.px[(size_t)std::clamp((int)r.top + j - wall.top, 0, wall.h - 1) * wall.w + (std::max(0, (int)r.left - wall.left + i) + o) % wall.w]; return true; }
         HDC s = GetDC(0); BOOL ok = BitBlt(d.dc, 0, 0, W, H, s, r.left, r.top, SRCCOPY); ReleaseDC(0, s); GdiFlush(); return ok;
     }
-    void put(Dib& d, float t, bool first) { put(d.p, d.w, t, first); }
-    void put(const uint32_t* src, int step, float t, bool first) {       // com m travado; cada ilha so se redesenha se o pedaco dela mudou
+    void put(Dib& d, double t, bool first) { put(d.p, d.w, t, first); }
+    void put(const uint32_t* src, int step, double t, bool first) {       // com m travado; cada ilha so se redesenha se o pedaco dela mudou
         bool ca = first, cb = first; for (int j = 0; j < h; j++) { const uint32_t* s = src + (size_t)j * step; uint32_t* o = &px[(size_t)j * w]; if (!ca && a1 > a0) ca = differs(s + a0, o + a0, a1 - a0); if (!cb && b1 > b0) cb = differs(s + b0, o + b0, b1 - b0); opaque(o, s, w); }
         bool ch = ca || cb; if (ca) gs[0]++; if (cb) gs[1]++; capT = t; if (ch) { if (!first) { if (t - chT > .5f) runT = t; chT = t; } gen++; }
     }
@@ -149,14 +165,15 @@ struct Feed {
         std::lock_guard<std::mutex> l(m); if (!w || !h) return; for (int j = y0; j < H; j++) { const uint32_t* s = &px[(size_t)std::clamp(y + j - (int)rc.top, 0, h - 1) * w]; uint32_t* o = out + (size_t)j * W; int a = x - rc.left; if (a >= 0 && a + W <= w) memcpy(o, s + a, W * 4); else for (int i = 0; i < W; i++) o[i] = s[std::clamp(a + i, 0, w - 1)]; }
     }
 };
-static struct Watcher {
+struct Watcher {      // um por tela
     Feed bar, note, pane, view; HANDLE ev = CreateEventW(0, FALSE, FALSE, 0); std::atomic<bool> up{ false };
-    Dup dup; float lastCap = 0, hotT = -99; bool viaGpu = false;
-    void rest(float s) { if (s < .05f && s > 0) { static HANDLE t = CreateWaitableTimerExW(0, 0, 0x2, TIMER_ALL_ACCESS); LARGE_INTEGER q; q.QuadPart = -(LONGLONG)(s * 1e7); if (t && SetWaitableTimer(t, &q, 0, 0, 0, FALSE)) { HANDLE w[] = { ev, t }; WaitForMultipleObjects(2, w, FALSE, 100); return; } } WaitForSingleObject(ev, s > 1e8f ? INFINITE : (DWORD)std::max(1.f, s * 1000 + .5f)); }
+    HANDLE tick = CreateWaitableTimerExW(0, 0, 0x2, TIMER_ALL_ACCESS); std::atomic<HMONITOR> hm{ (HMONITOR)0 }; std::atomic<int> hz{ 60 }; std::atomic<float> gap{ 1 / 60.f }; std::atomic<bool> moved{ false };
+    Dup dup; double lastCap = 0, hotT = -99; bool viaGpu = false;
+    void rest(float s) { if (s < .05f && s > 0) { HANDLE t = tick; LARGE_INTEGER q; q.QuadPart = -(LONGLONG)(s * 1e7); if (t && SetWaitableTimer(t, &q, 0, 0, 0, FALSE)) { HANDLE w[] = { ev, t }; WaitForMultipleObjects(2, w, FALSE, 100); return; } } WaitForSingleObject(ev, s > 1e8f ? INFINITE : (DWORD)std::max(1.f, s * 1000 + .5f)); }
     static void tell() { if (!posted.exchange(true)) PostMessageW(ctrl, WM_APP + 12, 0, 0); }
     static bool same(const uint32_t* a, int as, const Dib& b, int w, int h) { int n = 0, k = 0; for (int y = 1; y < h; y += 3) for (int x = 1; x < w; x += 3) { uint32_t p = a[(size_t)y * as + x], q = b.p[(size_t)y * b.w + x]; int m = 0; for (int c = 0; c < 24; c += 8) m = std::max(m, std::abs((int)(p >> c & 255) - (int)(q >> c & 255))); n++; k += m > 28; } return k * 66 < n; }
     void real(Dib& d) {       // um quadro do modo tempo real
-        float gap = rtGap; bool top = gap <= 1.15f / hertz; if (!testing) dup.open(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), secs());
+        float gap = this->gap; bool top = gap <= 1.15f / hz; if (moved.exchange(false)) { dup.close(); dup.bad = false; } if (!testing) dup.open(hm, secs());
         if (dup.d) {
             float w = lastCap + gap - secs(); if (!top && w > 0) nap(w); if (dup.next(60) < 1) return; lastCap = secs();
             for (Feed* f : { &bar, &note, &pane, &view }) {
@@ -174,20 +191,21 @@ static struct Watcher {
     void run() {
         Dib d; for (;;) {
             if (rtGo) {
-                float t = secs(), ch = boostT; bool near_ = false, any = false; HWND w = moving; RECT a{}; if (w) { GetWindowRect(w, &a); InflateRect(&a, 60, 60); } for (Feed* f : { &bar, &note, &pane, &view }) { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; any = true; ch = std::max(ch, f->chT); RECT x; if (w && IntersectRect(&x, &a, &f->rc)) near_ = true; }
-                if (any && (near_ || t - ch < 1.5f)) { hotT = t; real(d); continue; } if (any && w) { rest(std::max(.008f, rtGap.load())); continue; }      // arrastando longe das ilhas: so olha onde a janela esta
+                double t = secs(), ch = boostT; bool near_ = false, any = false; HWND w = moving; RECT a{}; if (w) { GetWindowRect(w, &a); InflateRect(&a, 60, 60); } for (Feed* f : { &bar, &note, &pane, &view }) { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; any = true; ch = std::max(ch, f->chT); RECT x; if (w && IntersectRect(&x, &a, &f->rc)) near_ = true; }
+                if (any && (near_ || t - ch < 1.5f)) { hotT = t; real(d); continue; } if (any && w) { rest(std::max(.008f, gap.load())); continue; }      // arrastando longe das ilhas: so olha onde a janela esta
                 if (dup.d && t - hotT > 20) dup.drop();
             } else if (dup.dev) dup.close();
-            float next = 1e9f; for (Feed* f : { &bar, &note, &pane, &view }) {
-                RECT r; uint32_t e; { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; r = f->rc; e = f->epoch; float q = f->due(secs()); if (q > secs() + .0005f) { next = std::min(next, q); continue; } }
+            double next = 1e9; for (Feed* f : { &bar, &note, &pane, &view }) {
+                RECT r; uint32_t e; { std::lock_guard<std::mutex> l(f->m); if (!f->on) continue; r = f->rc; e = f->epoch; double q = f->due(secs()); if (q > secs() + .0005f) { next = std::min(next, q); continue; } }
                 bool ok = f->shot(d, r); std::lock_guard<std::mutex> l(f->m); if (!f->on || f->epoch != e) { next = 0; continue; } uint32_t g = f->gen; if (ok) f->put(d, secs(), false); else f->capT = secs(); if (f->gen != g) tell(); next = std::min(next, f->due(secs()));
             }
-            if (dup.d && !(next < secs() + 5)) next = secs() + 5; rest(next > 1e8f ? next : std::max(.001f, next - secs()));
+            if (dup.d && !(next < secs() + 5)) next = secs() + 5; rest(next > 1e8f ? next : std::max(.001, next - secs()));
         }
     }
     void poke() { if (live && !up.exchange(true)) std::thread([this] { run(); }).detach(); SetEvent(ev); }
-} watcher;
-static void boost() { boostT = capReq = secs(); watcher.poke(); }      // algo mexeu na tela: volta a olhar o fundo com frequencia
+};
+static Watcher eyes[MAXB];
+static void boost() { boostT = capReq = secs(); for (int i = 0; i < MAXB; i++) if (scr[i].on && !scr[i].asleep) eyes[i].poke(); }      // algo mexeu na tela: volta a olhar o fundo com frequencia
 struct Surface {
     Feed* feed = 0; uint32_t seen = 0; int seg = 0; bool fed = false; int upA = 0, upB = 0, upW = 0, upH = 0;
     HWND h = 0; Glass g; Dib cap, scr; int x = 0, y = 0; Spring dark; std::vector<std::pair<int, int>> part; bool dirty = true, rim = false, frozen = false, excluded = false; float needBlur = -1; vector<uint32_t> strip;
@@ -209,13 +227,13 @@ struct Surface {
             cap.size(W, H); HDC s = GetDC(0); BOOL ok = BitBlt(cap.dc, 0, y0, W, H - y0, s, x, y + y0, SRCCOPY); ReleaseDC(0, s); if (!ok) return false; GdiFlush();
             for (int j = y0; j < H; j++) { uint32_t *a = cap.p + (size_t)j * cap.w, *b = &g.raw[(size_t)j * W]; if (ch || memcmp(a, b, W * 4)) { ch = true; memcpy(b, a, W * 4); } }
         } else {
-            if (!force) return false; needWall();
-            for (int j = y0; j < H; j++) { int yy = std::clamp(y + j - wall.top, 0, wall.h - 1); for (int i = 0; i < W; i++) g.raw[(size_t)j * W + i] = wall.px[(size_t)yy * wall.w + std::clamp(x + i - (int)MON.left, 0, wall.w - 1)]; }
+            if (!force) return false; needWall(); const Wall& wall = walls[BI];
+            for (int j = y0; j < H; j++) { int yy = std::clamp(y + j - wall.top, 0, wall.h - 1); for (int i = 0; i < W; i++) g.raw[(size_t)j * W + i] = wall.px[(size_t)yy * wall.w + std::clamp(x + i - wall.left, 0, wall.w - 1)]; }
         }
         return ch;
     }
     // prepara o fundo; true se a base foi refeita
-    bool update(float, const Style& st, bool moved, float ex = 1, bool wide = true) {
+    bool update(double, const Style& st, bool moved, float ex = 1, bool wide = true) {
         bool nw = excluded && feed && feed->gs[seg] != seen; fed |= nw; if (moved || nw) { if ((!frozen || needBlur < 0) && grab(true)) needBlur = -1; }       // sem captura ao vivo, o painel usa uma foto so
         if (needBlur != st.blur) { g.blurRaw(st.blur * S, wide); needBlur = st.blur; dirty = true; } else if (!g.blurred(st.blur * S)) g.blurRaw(st.blur * S);
         float L = g.lum * (1 - st.opac * .8f) + st.opac * .8f * (st.neutral ? g.lum : .2126f * st.r + .7152f * st.g + .0722f * st.b);
@@ -226,7 +244,7 @@ struct Surface {
     void release() { g.release(); cap.free(); scr.free(); strip.clear(); strip.shrink_to_fit(); needBlur = -1; dirty = true; upW = 0; }
     void present(float a) {
         scr.size(g.W, g.H); for (int j = 0; j < g.H; j++) memcpy(scr.p + (size_t)j * scr.w, &g.out[(size_t)j * g.W], g.W * 4);
-        if (testing) for (int j = 0; j < g.H; j++) for (int i = 0; i < g.W; i++) { uint32_t &o = scr.p[(size_t)j * scr.w + i], b = g.raw[(size_t)j * g.W + i], ia = 255 - (o >> 24), r = 0xFF000000; if (ia == 255) continue; if (j < g.y0) b = wall.px[(size_t)std::clamp(y + j - wall.top, 0, wall.h - 1) * wall.w + std::clamp(x + i, 0, wall.w - 1)]; for (int q = 0; q < 24; q += 8) r |= std::min((o >> q & 255) + (b >> q & 255) * ia / 255, 255u) << q; o = r; }
+        const Wall& wall = walls[BI]; if (testing) for (int j = 0; j < g.H; j++) for (int i = 0; i < g.W; i++) { uint32_t &o = scr.p[(size_t)j * scr.w + i], b = g.raw[(size_t)j * g.W + i], ia = 255 - (o >> 24), r = 0xFF000000; if (ia == 255) continue; if (j < g.y0) b = wall.px[(size_t)std::clamp(y + j - wall.top, 0, wall.h - 1) * wall.w + std::clamp(x + i - wall.left, 0, wall.w - 1)]; for (int q = 0; q < 24; q += 8) r |= std::min((o >> q & 255) + (b >> q & 255) * ia / 255, 255u) << q; o = r; }
         POINT d{ x, y }, z{}; SIZE sz{ g.W, g.H }; BLENDFUNCTION b{ AC_SRC_OVER, 0, (BYTE)(std::clamp(a, 0.f, 1.f) * 255), AC_SRC_ALPHA };
         int A = std::max(0, (int)(g.sx - 18 * S)), B = std::min(g.W, (int)(g.sx + g.sw + 18 * S) + 1); RECT dr{ std::min(A, upA), 0, std::max(B, upB), g.H }; bool part_ = upW == g.W && upH == g.H; upA = A; upB = B; upW = g.W; upH = g.H;      // manda para o Windows so as colunas da ilha
         UPDATELAYEREDWINDOWINFO u{ sizeof u, 0, &d, &sz, scr.dc, &z, 0, &b, ULW_ALPHA, part_ ? &dr : 0 }; if (!UpdateLayeredWindowIndirect(h, &u)) UpdateLayeredWindow(h, 0, &d, &sz, scr.dc, &z, 0, &b, ULW_ALPHA);
@@ -244,17 +262,18 @@ static bool captureTest() {
 
 // ---------------- dica (nome do app) ----------------
 struct Tip {
-    Surface s; Spring X, W, A; Sprite txt; bool ink = false; wstring cur; float bottom = 0; bool on = false, vis = false; float since = 0; wstring want; float wantX = 0; const void* who = 0;
-    void ask(const wstring& t, float x, float t0) { if (t.empty()) { hide(); return; } if (!on) since = t0; on = true; want = t; wantX = x; }
+    Surface s; Spring X, W, A; Sprite txt; bool ink = false; wstring cur; float bottom = 0; bool on = false, vis = false; double since = 0; wstring want; float wantX = 0; const void* who = 0; int mon = 0;
+    void kill() { on = false; A.set(0); if (vis) { vis = false; ShowWindow(s.h, SW_HIDE); s.feed->stop(); s.release(); } }
+    void ask(const wstring& t, float x, double t0) { if (t.empty()) { hide(); return; } if (mon != BI) { kill(); mon = BI; } if (!on) since = t0; on = true; want = t; wantX = x; }
     void hide() { on = false; A.t = 0; }
     void now_() { since = -9; }
     bool busy() { if (on && !vis) wakeAt(since + .385f); if (!vis) return false; return X.busy() || W.busy() || A.busy() || s.dark.busy() || s.dirty || (on && want != cur); }
-    void frame(float t, float dt) {
+    void frame(double t, float dt) {
         if (on && (vis || t - since > .38f)) {
             if (want != cur || !txt.ok()) {
                 cur = want; ink = s.dark.t > .5f; int w = std::min((int)TX.width(cur, 13 * S, true) + 2, px(340)), h = px(22); txt = TextEngine::blank(w, h); TX.draw(txt, cur, 13 * S, true, 0, 0, w, h, 1, 1, ink); W.t = w + px(24); s.dirty = true;
             }
-            X.t = wantX; if (!vis) { X.set(wantX); W.set(W.t); A.set(0); vis = true; s.frozen = !s.excluded; if (s.frozen) s.snap(RECT{ MON.left, (LONG)bottom - px(40), MON.right, (LONG)bottom + px(10) }); watcher.poke(); s.needBlur = -1; s.g.W = 0; A.t = 1; ShowWindow(s.h, SW_SHOWNOACTIVATE); } A.t = 1;
+            X.t = wantX; if (!vis) { X.set(wantX); W.set(W.t); A.set(0); vis = true; s.feed = &eyes[BI].note; s.frozen = !s.excluded; if (s.frozen) s.snap(RECT{ MON.left, (LONG)bottom - px(40), MON.right, (LONG)bottom + px(10) }); eyes[BI].poke(); s.needBlur = -1; s.g.W = 0; A.t = 1; ShowWindow(s.h, SW_SHOWNOACTIVATE); } A.t = 1;
         }
         if (!vis) return;
         bool an = X.step(dt) | W.step(dt) | A.step(dt) | s.dark.step(dt); if (A.t == 0 && A.x < .02f) { vis = false; ShowWindow(s.h, SW_HIDE); s.feed->stop(); s.release(); return; }
@@ -269,13 +288,18 @@ if (s.frozen && mv) s.needBlur = -1;
 } tip;
 
 // ---------------- painel (menu, bandeja, ajustes) ----------------
-enum PT { P_ROW, P_HEAD, P_SEP, P_TOGGLE, P_CELL, P_TILE, P_DEV, P_SLIDER, P_BACK };
+enum PT { P_ROW, P_HEAD, P_SEP, P_TOGGLE, P_CELL, P_TILE, P_DEV, P_SLIDER, P_BACK, P_DATE, P_NOW, P_MONTH, P_ARROW, P_DOW, P_DAY, P_MON };      // de P_DATE em diante: calendario
 struct PI { PT t; wstring text, sub; float v = 0; std::function<void(float)> set; std::function<void()> fn; std::function<void(bool)> cell; bool on = false; Sprite icon; int chip = 0, bat = -1; std::function<void()> flip; float x = 0, y = 0, w = 0, h = 0; };
 static void clearOver();      // some na hora com a dica e a previa, para a foto do fundo sair limpa
+static const int CALEND = -31; static void calStep(int d);
 struct Panel {
-    Surface s; std::function<vector<PI>()> make; vector<PI> it; Sprite mask, col, txt; bool ink = false; float width = 0, anchor = 0; int key = 0; bool open = false, vis = false, keep = false; Spring A, px_, py_, pw_, ph_, pa_; int hot = -1, drag = -1; float bottom = 0; Light L{ 0, 0, 0 }; Spring la; bool redraw = false; std::function<void()> pend; float pendAt = 0;
+    Surface s; std::function<vector<PI>()> make; vector<PI> it; Sprite mask, col, txt; bool ink = false; float width = 0, anchor = 0; int key = 0; bool open = false, vis = false, keep = false; Spring A, px_, py_, pw_, ph_, pa_, pr_; int mon = 0; std::function<void(int)> nav; int hot = -1, drag = -1; float bottom = 0; Light L{ 0, 0, 0 }; Spring la; bool redraw = false; std::function<void()> pend; double pendAt = 0;
+    struct Sheet { Sprite mask, col, txt, on; int w = 0, h = 0, y = 0; } days, was; Spring sl; int dir = 0;      // folha do mes: desliza e troca com a anterior
+    void kill() { open = vis = false; pend = nullptr; nav = nullptr; A.set(0); hot = drag = -1; ShowWindow(s.h, SW_HIDE); s.release(); s.feed->stop(); mask = col = txt = Sprite(); days = was = Sheet(); }
     void show(int k, float ax, float w, std::function<vector<PI>()> f) {
-        if (vis && !s.excluded) { close(); pend = [=] { show(k, ax, w, f); }; return; }     // sem captura ao vivo: espera o painel anterior sumir para fotografar o fundo limpo
+        tip.hide();      // a etiqueta do icone da bandeja nao pode ficar por cima do menu dele
+        if (vis && !s.excluded) { close(); pend = [=, b = BI] { if (!scr[b].on || scr[b].asleep) return; Use u(b); show(k, ax, w, f); }; return; }     // sem captura ao vivo: espera o painel anterior sumir para fotografar o fundo limpo
+        if (s.feed != &eyes[BI].pane) { s.feed->stop(); s.feed = &eyes[BI].pane; } mon = BI; nav = k == CALEND ? calStep : nullptr; days = was = Sheet(); sl.set(0);
         keep = true; key = k; anchor = ax; width = w; make = f; hot = drag = -1; pa_.set(0); la.set(0); A.k = 420; A.c = 37; A.set(0); A.t = 1; open = redraw = true; s.frozen = !s.excluded; s.needBlur = -1; s.g.W = 0; if (s.frozen) clearOver(); layout();
         s.update(secs(), look(), true, 1); vis = true; draw(); s.present(0); ShowWindow(s.h, SW_SHOW); SetForegroundWindow(s.h); keep = false;
     }
@@ -283,16 +307,20 @@ struct Panel {
     void dismiss() { close(); if (GetForegroundWindow() == s.h && IsWindow(lastFg)) SetForegroundWindow(lastFg); }     // devolve o foco para a janela (ou jogo) de antes
     void turn() { hot = -1; pa_.t = 0; drag = -1; refresh(); }      // troca de pagina dentro do mesmo painel
     Style look() { Style t = style; t.blur = std::max(t.blur, 11.f); t.opac = std::max(t.opac, .50f); return t; }
-    void refresh() { if (open && drag < 0) { size_t n = it.size(); layout(); redraw = true; if (it.size() != n) { hot = -1; pa_.t = 0; } } }
+    void refresh() { if (open && drag < 0) { Use u(mon); size_t n = it.size(); layout(); redraw = true; if (it.size() != n) { hot = -1; pa_.t = 0; } } }
+    void flip(int d) { was = std::move(days); days = Sheet(); dir = d; sl.k = 260; sl.c = 29; sl.set(1); sl.t = 0; refresh(); }      // vira a folha: d = 1 proximo mes, -1 anterior, 0 so troca
     void layout() {
-        it = make(); float y = 8, W = width; int cx = 0;
+        it = make(); float y = 8, W = width; int cx = 0, dc = 0, mc = 0;
         for (size_t i = 0; i < it.size(); i++) {
             auto& p = it[i]; if (p.t != P_CELL && cx) { y += 42; cx = 0; }
+            if (p.t == P_DAY) { p.w = (W - 17) / 7; p.h = 36; p.x = 8.5f + dc % 7 * p.w; p.y = y + dc / 7 * 36; if (++dc == 42) y += 216; continue; }
+            if (p.t == P_MON) { p.w = (W - 17) / 3; p.h = 59.5f; p.x = 8.5f + mc % 3 * p.w; p.y = y + mc / 3 * 59.5f; if (++mc == 12) y += 238; continue; }
+            if (p.t == P_ARROW) { p.w = p.h = 34; p.x = W - 9 - 34 * (2 - p.chip); p.y = y - 35; continue; } if (p.t == P_NOW) { p.w = p.v; p.h = 30; p.x = W - 14 - p.w; p.y = y - 45; continue; }
             if (p.t == P_CELL) { p.w = 40; p.h = 40; p.x = 9 + cx * 42; p.y = y + 1; if (++cx == (int)((W - 14) / 42)) { cx = 0; y += 42; } continue; }
-            p.x = 7; p.w = W - 14; p.y = y; p.h = p.t == P_ROW ? 33 : p.t == P_HEAD ? 28 : p.t == P_SEP ? 11 : p.t == P_TILE ? 52 : p.t == P_DEV ? 44 : p.t == P_SLIDER ? p.text.empty() ? 44 : 54 : p.t == P_BACK ? 40 : 35; y += p.h;
+            p.x = 7; p.w = W - 14; p.y = y; p.h = p.t == P_ROW ? 33 : p.t == P_HEAD ? 28 : p.t == P_SEP ? 11 : p.t == P_TILE ? 52 : p.t == P_DEV ? 44 : p.t == P_SLIDER ? p.text.empty() ? 44 : 54 : p.t == P_BACK ? 40 : p.t == P_DATE ? 60 : p.t == P_MONTH ? 36 : p.t == P_DOW ? 22 : 35; y += p.h; if (p.t == P_MONTH) p.w -= 74;
         }
         if (cx) y += 42; y += 8; int w = px(W), h = px(y), pad = px(14), nx = (int)std::clamp(anchor - w / 2.f, MON.left + 12 * S, MON.right - 12 * S - w) - pad, ny = (int)bottom - h - pad;
-        if (s.g.W != w + 2 * pad || s.g.H != h + 2 * pad || s.x != nx || s.y != ny) { s.x = nx; s.y = ny; s.g.shape(w + 2 * pad, h + 2 * pad, pad, pad, w, h, std::min((9 + 12 * cfg.round) * S, h / 2.f), S); s.dirty = true; s.needBlur = -1; if (s.excluded) { s.feed->aim(RECT{ nx, ny, nx + s.g.W, ny + s.g.H }); watcher.poke(); } else if (!vis) s.snap(RECT{ nx, MON.top, nx + s.g.W, MON.bottom }); if (vis || !s.frozen) s.grab(true); }
+        if (s.g.W != w + 2 * pad || s.g.H != h + 2 * pad || s.x != nx || s.y != ny) { s.x = nx; s.y = ny; s.g.shape(w + 2 * pad, h + 2 * pad, pad, pad, w, h, std::min((9 + 12 * cfg.round) * S, h / 2.f), S); s.dirty = true; s.needBlur = -1; if (s.excluded) { s.feed->aim(RECT{ nx, ny, nx + s.g.W, ny + s.g.H }); eyes[BI].poke(); } else if (!vis) s.snap(RECT{ nx, MON.top, nx + s.g.W, MON.bottom }); if (vis || !s.frozen) s.grab(true); }
         paint(w, h);
     }
     void paint(int w, int h) {
@@ -318,24 +346,40 @@ struct Panel {
                 GraphicsPath a, b; roundPath(a, x, y - 2.5f, w2, 5, 2.5f); m.g->FillPath(W(.24f).get(), &a); roundPath(b, x, y - 2.5f, kx - x, 5, 2.5f); m.g->FillPath(W(.9f).get(), &b); SolidBrush sh(Color(55, 0, 0, 0)), k(Color(255, 255, 255, 255)); c.g->FillEllipse(&sh, kx - 9.7f, y - 8.4f, 19.4f, 19.4f); c.g->FillEllipse(&k, kx - 9, y - 9, 18.f, 18.f);
             }
             if (p.t == P_TOGGLE) toggle(p);
+            if (p.t == P_DATE) { text(p.text, 18, true, RectF(lx, p.y + 6, p.w - 22 - p.v, 26), 0, 1); text(p.sub, 12.5f, false, RectF(lx, p.y + 31, p.w - 22 - p.v, 18), 0, .76f); }
+            if (p.t == P_NOW) { GraphicsPath q; roundPath(q, p.x, p.y, p.w, p.h, std::min(15.f, 5 + 10 * cfg.round)); m.g->FillPath(W(.17f).get(), &q); text(p.text, 12.5f, true, RectF(p.x, p.y, p.w, p.h - 1), 1, 1); }
+            if (p.t == P_MONTH) text(p.text, 14, true, RectF(lx, p.y, p.w - 12, p.h - 1), 0, 1);
+            if (p.t == P_ARROW) { Pen n(Canvas::wh(.85f), 1.9f); n.SetStartCap(LineCapRound); n.SetEndCap(LineCapRound); n.SetLineJoin(LineJoinRound); float d = p.chip ? 1.f : -1.f, mx = p.x + p.w / 2, my = p.y + p.h / 2; PointF q[] = { { mx - 2.5f * d, my - 5 }, { mx + 2.5f * d, my }, { mx - 2.5f * d, my + 5 } }; m.g->DrawLines(&n, q, 3); }
+            if (p.t == P_DOW) { float cw = (width - 17) / 7; size_t a = 0; for (int i = 0; i < 7; i++) { size_t b = p.text.find(L'\n', a); text(p.text.substr(a, b - a), 11.5f, false, RectF(8.5f + i * cw, p.y, cw, p.h - 2), 1, .62f); a = b + 1; } }
         }
-        mask = m.done(); col = c.done();
+        mask = m.done(); col = c.done(); sheet(w);
+    }
+    void sheet(int w) {      // os dias (ou os meses) ficam em uma folha separada, para poder deslizar
+        using namespace Gdiplus; const PI *a = 0, *z = 0; for (auto& p : it) if (p.t == P_DAY || p.t == P_MON) { if (!a) a = &p; z = &p; } if (!a) { if (days.w) days = was = Sheet(); return; }
+        Sheet d; d.w = w; d.y = px(a->y); d.h = px(z->y + z->h) - d.y; Canvas m(w, d.h, S), c(w, d.h, S, false); for (Canvas* q : { &m, &c }) q->g->ScaleTransform(S, S); d.txt = TextEngine::blank(w, d.h); d.on = TextEngine::blank(w, d.h); float o = d.y / S;
+        for (auto& p : it) if (p.t == P_DAY || p.t == P_MON) {
+            float R = p.t == P_DAY ? 16.5f : 15, x = p.x + p.w / 2, y = p.y + p.h / 2 - o, hw = p.t == P_DAY ? R : p.w / 2 - 5; GraphicsPath q; roundPath(q, x - hw, y - R, 2 * hw, 2 * R, R); if (p.on) { SolidBrush b(Color(255, 10, 132, 255)); c.g->FillPath(&b, &q); } else if (p.chip) { SolidBrush b(Canvas::wh(.20f)); m.g->FillPath(&b, &q); }
+            TX.draw(p.on ? d.on : d.txt, p.text, 13 * S, p.on || p.chip, p.x * S, (p.y - o) * S, p.w * S, (p.h - 1) * S, 1, p.v, p.on ? false : ink);
+        }
+        d.mask = m.done(); d.col = c.done(); days = std::move(d);
     }
     void draw() {
-        auto& g = s.g; float D = s.dark.x; g.begin(); g.light({ L.x, L.y, la.x }, D); g.pill({ px_.x, py_.x, pw_.x, ph_.x, pa_.x, (6 + 12 * cfg.round) * S }, D); float cx = g.W / 2.f, cy = g.H / 2.f; g.sprite(col, cx, cy, 1, 1, D); g.sprite(mask, cx, cy, 1, 1, D); g.sprite(txt, cx, cy, 1, 1, D);
+        auto& g = s.g; float D = s.dark.x; g.begin(); g.light({ L.x, L.y, la.x }, D); g.pill({ px_.x, py_.x, pw_.x, ph_.x, pa_.x, pr_.x }, D); float cx = g.W / 2.f, cy = g.H / 2.f; g.sprite(col, cx, cy, 1, 1, D); g.sprite(mask, cx, cy, 1, 1, D); g.sprite(txt, cx, cy, 1, 1, D);
+        auto page = [&](const Sheet& q, float off, float a) { if (!q.w || a < .01f) return; float x = g.sx + q.w / 2.f + std::round(off), y = g.sy + q.y + q.h / 2.f; g.sprite(q.col, x, y, 1, a, D); g.sprite(q.mask, x, y, 1, a, D); g.sprite(q.txt, x, y, 1, a, D); g.sprite(q.on, x, y, 1, a, 0); };
+        if (!was.w) page(days, 0, 1); else { float q = std::clamp(sl.x, 0.f, 1.f), w = days.w; if (!dir) { page(was, 0, q); page(days, 0, 1 - q); } else { g.c0 = (int)(g.sx + 5 * S); g.c1 = (int)(g.sx + g.sw - 5 * S); g.soft = px(16); page(was, -dir * (1 - sl.x) * w, 1); page(days, dir * sl.x * w, 1); g.c0 = g.soft = 0; g.c1 = 1 << 30; } }
         for (size_t i = 0; i < it.size(); i++) if (it[i].icon.ok()) g.sprite(it[i].icon, g.sx + (it[i].x + (it[i].t == P_CELL ? it[i].w / 2 : 25)) * S, g.sy + (it[i].y + it[i].h / 2) * S, 1, 1, D);
     }
-    void frame(float t, float dt) {
-        if (!vis) { if (pend && t >= pendAt) { auto f = pend; pend = nullptr; f(); } return; } bool an = A.step(dt); an |= px_.step(dt) | py_.step(dt) | pw_.step(dt) | ph_.step(dt) | pa_.step(dt) | la.step(dt) | s.dark.step(dt);
-        if (!open && A.x < .03f) { vis = false; pendAt = t + .06f; ShowWindow(s.h, SW_HIDE); s.feed->stop(); s.release(); mask = col = txt = Sprite(); return; } if (open && A.busy()) s.rim = true; if (s.dark.busy()) s.dirty = true;
+    void frame(double t, float dt) {
+        if (!vis) { if (pend && t >= pendAt) { auto f = pend; pend = nullptr; f(); } return; } bool an = A.step(dt); an |= px_.step(dt) | py_.step(dt) | pw_.step(dt) | ph_.step(dt) | pa_.step(dt) | pr_.step(dt) | la.step(dt) | sl.step(dt) | s.dark.step(dt); if (was.w && !sl.busy()) { was = Sheet(); redraw = true; }
+        if (!open && A.x < .03f) { vis = false; pendAt = t + .06f; ShowWindow(s.h, SW_HIDE); s.feed->stop(); s.release(); mask = col = txt = Sprite(); days = was = Sheet(); return; } if (open && A.busy()) s.rim = true; if (s.dark.busy()) s.dirty = true;
         if (ink != (s.dark.t > .5f)) { paint((int)s.g.sw, (int)s.g.sh); redraw = true; }
         if (s.update(t, look(), false, 1 + 2.2f * (1 - std::clamp(A.x, 0.f, 1.f))) || an || redraw) { redraw = false; draw(); s.present(A.x); }     // o vidro "se forma" ao abrir
     }
-    bool busy() { if (!vis) { if (pend) wakeAt(pendAt + .005f); return false; } return A.busy() || px_.busy() || py_.busy() || pw_.busy() || ph_.busy() || pa_.busy() || la.busy() || s.dark.busy() || s.dirty || redraw; }
-    int at(int mx, int my) { float x = (mx - s.g.sx) / S, y = (my - s.g.sy) / S; for (size_t i = 0; i < it.size(); i++) { auto& p = it[i]; if (x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) return (int)i; } return -1; }
+    bool busy() { if (!vis) { if (pend) wakeAt(pendAt + .005f); return false; } return A.busy() || px_.busy() || py_.busy() || pw_.busy() || ph_.busy() || pa_.busy() || pr_.busy() || la.busy() || sl.busy() || s.dark.busy() || s.dirty || redraw; }
+    int at(int mx, int my) { float x = (mx - s.g.sx) / S, y = (my - s.g.sy) / S; for (int i = (int)it.size() - 1; i >= 0; i--) { auto& p = it[i]; if (x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) return (int)i; } return -1; }
     void move(int mx, int my) {
-        L.x = mx; L.y = my; la.t = cfg.light > .5f; if (la.t > 0 && !la.busy()) redraw = true; if (drag >= 0) { slide(mx); return; } int i = at(mx, my); if (i >= 0 && it[i].t != P_ROW && it[i].t != P_CELL && it[i].t != P_TOGGLE && it[i].t != P_TILE && it[i].t != P_DEV && it[i].t != P_BACK) i = -1; if (i == hot) return; hot = i; if (i < 0) { pa_.t = 0; tip.hide(); return; }
-        auto& p = it[i]; float x = s.g.sx + (p.x + p.w / 2) * S, y = s.g.sy + (p.y + p.h / 2) * S; bool snap = pa_.x < .05f; px_.t = x; py_.t = y; pw_.t = p.w * S; ph_.t = (p.h - 1) * S; if (snap) { px_.set(x); py_.set(y); pw_.set(pw_.t); ph_.set(ph_.t); } pa_.t = 1;
+        L.x = mx; L.y = my; la.t = cfg.light > .5f; if (la.t > 0 && !la.busy()) redraw = true; if (drag >= 0) { slide(mx); return; } int i = at(mx, my); if (i >= 0 && it[i].t != P_ROW && it[i].t != P_CELL && it[i].t != P_TOGGLE && it[i].t != P_TILE && it[i].t != P_DEV && it[i].t != P_BACK && it[i].t < P_NOW) i = -1; if (i >= 0 && it[i].t == P_DOW) i = -1; if (i == hot) return; hot = i; if (i < 0) { pa_.t = 0; tip.hide(); return; }
+        auto& p = it[i]; float x = s.g.sx + (p.x + p.w / 2) * S, y = s.g.sy + (p.y + p.h / 2) * S; bool snap = pa_.x < .05f; px_.t = x; py_.t = y; pw_.t = p.w * S; ph_.t = (p.h - 1) * S; pr_.t = (6 + 12 * cfg.round) * S; if (p.t == P_DAY) pw_.t = ph_.t = 33 * S; if (p.t == P_MON) { pw_.t = (p.w - 10) * S; ph_.t = 30 * S; } if (p.t == P_NOW) ph_.t = p.h * S; if (p.t >= P_DAY || p.t == P_ARROW) pr_.t = ph_.t / 2; pr_.k = 420; pr_.c = 36; if (snap) { px_.set(x); py_.set(y); pw_.set(pw_.t); ph_.set(ph_.t); pr_.set(pr_.t); } pa_.t = 1;
         if (p.t == P_CELL) { tip.bottom = s.y + s.g.sy - 6 * S; tip.ask(p.text, s.x + x, secs()); }
     }
     void leave() { hot = -1; pa_.t = 0; la.t = 0; tip.hide(); }
@@ -348,11 +392,14 @@ struct Panel {
 enum Kind { K_START, K_APP, K_CHEV, K_NET, K_VOL, K_BAT, K_CLOCK };
 struct Item { Kind k; std::shared_ptr<App> app; float w = 44, g = 28; Spring pos, sc, ap, pr, in; float dx = 0; Levels lv; wstring tip; bool dying = false, fresh = true; int id() const { return k * 100000 + (app ? app->uid : 0); } bool big() const { return k == K_APP || k == K_START; } };
 static HWND uiWnd = 0;
+// "So os da tela": cada par de ilhas mostra apenas as janelas do monitor dele
+static bool split() { return cfg.monApps > .5f && cfg.mons > .5f && cfg.mons < 2.5f && several(); }
+static vector<HWND> here(const App& a) { if (!split()) return a.wins; vector<HWND> v; for (HWND h : a.wins) { HMONITOR m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); int k = 0; for (int i = 0; i < MAXB; i++) if (scr[i].on && scr[i].hm == m) k = i; if (k == BI) v.push_back(h); } return v; }
 #include "peek.h"
-static void clearOver() { if (!tip.vis && !peek.vis) return; peek.kill(); if (tip.vis) { tip.hide(); tip.A.set(0); tip.vis = false; ShowWindow(tip.s.h, SW_HIDE); tip.s.feed->stop(); tip.s.release(); } if (!testing) DwmFlush(); else Sleep(30); }
+static void clearOver() { if (!tip.vis && !peek.vis) return; peek.kill(); tip.kill(); if (!testing) DwmFlush(); else Sleep(30); }
 static void watchBar();
 struct Island {
-    Surface s; vector<Item> items; Spring width, bx, bw, ba, la; Light L{ 0, 0, 0 }; bool sysIsle = false, inside = false, dirty = true, demo = false; int hot = -1, down = -1; float center = 0, slotK = 1, MX = 0, limL = 0, limR = 0, over = 0; int wx = 0, wW = 0;
+    Surface s; bool off = false; vector<Item> items; Spring width, bx, bw, ba, la; Light L{ 0, 0, 0 }; bool sysIsle = false, inside = false, dirty = true, demo = false; int hot = -1, down = -1; float center = 0, slotK = 1, MX = 0, limL = 0, limR = 0, over = 0; int wx = 0, wW = 0;
     float ease(float d) const { return std::exp(-d * d * 1.1f); }
     float itemX(const Item& i) const { return center - s.x + i.pos.x + i.dx; }                      // onde o item esta desenhado (px na janela)
     float restX(const Item& i) const { return center + (sysIsle ? 0 : 0) + i.pos.x; }               // onde fica em repouso (px na tela)
@@ -376,7 +423,7 @@ struct Island {
         float c = -gl; for (auto& i : items) { float e = grow(i); i.dx = c + e / 2; c += e; }
     }
     bool peekFor() {      // app aberto: miniaturas no lugar do nome
-        if (sysIsle || cfg.peek < .5f || hot < 0 || panel.open || demo || items[hot].k != K_APP || items[hot].app->wins.empty()) { if (!sysIsle || hot >= 0) peek.away(); return false; } auto& i = items[hot]; if (tip.who == this) tip.hide(); peek.ask(i.app, s.x + itemX(i), s.y + s.g.sy - over - 8 * S, secs()); return true;
+        if (sysIsle || cfg.peek < .5f || hot < 0 || panel.open || demo || items[hot].k != K_APP || here(*items[hot].app).empty()) { if (!sysIsle || hot >= 0) peek.away(); return false; } auto& i = items[hot]; if (tip.who == this) tip.hide(); peek.ask(i.app, s.x + itemX(i), s.y + s.g.sy - over - 8 * S, secs()); return true;
     }
     void tipFor() { if (peekFor()) return; if (hot < 0 || panel.open || demo || cfg.names < .5f) { if (!panel.open && tip.who == this) tip.hide(); return; } auto& i = items[hot]; tip.who = this; tip.bottom = s.y + s.g.sy - (i.big() ? over : 0) - 7 * S; tip.ask(i.tip, s.x + itemX(i), secs()); }
     void move(int mx, int my) { L.x = mx; L.y = my; MX = s.x + mx; inside = true; demo = false; hot = my <= s.g.sy + s.g.sh + 6 * S ? at() : -1; aim(); dirty = true; tipFor(); }
@@ -384,8 +431,8 @@ struct Island {
     void show(bool on) {    // demonstra o hover enquanto se ajusta na janela
         if (!on) { if (demo) leave(); return; } if ((inside && !demo) || items.empty()) return; size_t n = std::min<size_t>(items.size() - 1, 2); demo = inside = true; hot = (int)n; MX = restX(items[n]); L.x = MX - s.x; L.y = s.g.sy + s.g.sh / 2; aim(); dirty = true;
     }
-    void frame(float t, float dt) {
-        bool an = width.step(dt) | bx.step(dt) | bw.step(dt) | ba.step(dt) | la.step(dt) | s.dark.step(dt); bool rm = false;
+    void frame(double t, float dt) {
+        if (off) return; bool an = width.step(dt) | bx.step(dt) | bw.step(dt) | ba.step(dt) | la.step(dt) | s.dark.step(dt); bool rm = false;
         for (auto& i : items) { an |= i.pos.step(dt) | i.sc.step(dt) | i.ap.step(dt) | i.pr.step(dt) | i.in.step(dt); if (i.dying && i.ap.x < .04f) rm = true; }
         if (rm) { items.erase(std::remove_if(items.begin(), items.end(), [](Item& i) { return i.dying && i.ap.x < .04f; }), items.end()); hot = down = -1; an = true; }
         int w = (int)std::lround(width.x); if (!sysIsle && w & 1) w++; int h = px(cfg.height), mb = px(cfg.margin), pb = std::min(px(8), mb), rl = (int)(sysIsle ? center - w : center - w / 2);
@@ -393,13 +440,13 @@ struct Island {
         // a janela ja nasce com a largura maxima do hover: assim o fundo nao precisa ser copiado de novo a cada quadro
         float mg = 0; for (auto& i : items) if (i.k != K_CLOCK) mg = std::max(mg, i.g * S * slotK); mg = mg * (cfg.zoom - 1) * (1.75f * cfg.reach + .4f); int ml = px(15) + (int)std::min(mg, limL), mr = std::min(px(15) + (int)std::min(mg, limR), std::max(0, (int)MON.right - rl - w));
         int W = w + ml + mr, H = h + pt + pb, nx = rl - ml, ny = MON.bottom - mb - h - pt; bool mv = nx != s.x || ny != s.y || W != s.g.W || H != s.g.H; float gl = 0, gr = 0, r = h / 2.f * cfg.round; int ox = s.x; s.x = nx; s.y = ny; if (ox != nx) { bx.x += ox - nx; bx.t += ox - nx; }
-        spread(gl, gr); float sx = ml - gl, sw = w + gl + gr; if (s.excluded) { watcher.bar.aim(RECT{ MON.left, MON.bottom - mb - h - px(10), MON.right, MON.bottom }); if (mv) watchBar(); }
+        spread(gl, gr); float sx = ml - gl, sw = w + gl + gr; if (s.excluded) { eyes[BI].bar.aim(RECT{ MON.left, MON.bottom - mb - h - px(10), MON.right, MON.bottom }); if (mv) watchBar(); }
         if (mv || std::fabs(s.g.sr - std::max(r, .5f)) > .3f || s.g.sh != h) { s.g.shape(W, H, sx, pt, sw, h, r, S); s.dirty = true; mv = true; } else if (std::fabs(sx - s.g.sx) > .02f || std::fabs(sw - s.g.sw) > .02f) { for (auto& p : s.g.reshape(sx, sw)) s.part.push_back(p); }
         if (s.dark.busy()) s.dirty = true; if (an && inside) { aim(); if (tip.on && hot >= 0 && tip.who == this) tip.wantX = s.x + itemX(items[hot]); if (!sysIsle && hot >= 0 && peek.on && items[hot].app == peek.want) peek.wantX = s.x + itemX(items[hot]); }
         if (!s.update(t, style, mv, 1, inside || an) && !an && !dirty) return; dirty = false; draw(); s.present(1);
     }
     bool busy() {
-        if (width.busy() || bx.busy() || bw.busy() || ba.busy() || la.busy() || s.dark.busy() || dirty || s.dirty) return true;
+        if (off) return false; if (width.busy() || bx.busy() || bw.busy() || ba.busy() || la.busy() || s.dark.busy() || dirty || s.dirty) return true;
         for (auto& q : items) if (q.pos.busy() || q.sc.busy() || q.ap.busy() || q.pr.busy() || q.in.busy()) return true; return false;
     }
     float topOf(float ic, float cy, float z) const { return ic * z + (z - 1) * 3 * S - (cy + ic / 2 - 1.5f * S); }     // quanto o icone ampliado passa do topo da ilha
@@ -414,87 +461,97 @@ struct Island {
         for (auto& i : items) if (i.k == K_APP && i.in.x > .05f) { bool fl = i.app->flash; g.dot(itemX(i), g.sy + g.sh - std::max(3.2f, (cfg.height - cfg.icon) * .26f) * S, std::max(i.in.x, 1.f) * S, 3 * S, std::clamp(i.in.x / 4, 0.f, 1.f) * (fl ? 1 : i.in.t > 12 ? .95f : .6f) * i.ap.x, D, 0xFF9F0A, fl); }
     }
     void click(int i, bool right, bool mid);
-} dock, stat;
-static void watchBar() { auto a = [](Island& i) { return i.s.x - (int)MON.left; }; watcher.bar.watch(a(dock), a(dock) + dock.s.g.W, a(stat), a(stat) + stat.s.g.W); watcher.poke(); }
+};
+struct Bar { Island dock, stat; Levels grid; float gk = 0; } bars[MAXB]; static Bar* B = &bars[0];      // B: as ilhas da tela em uso agora
+void Use::set(int i) { BI = i; B = &bars[i]; S = scr[i].S; MON = scr[i].mon; txp = scr[i].tx; }
+static float topY() { return MON.bottom - px(cfg.margin) - px(cfg.height) - 9 * S; }      // logo acima das ilhas
+static void watchBar() { auto a = [](Island& i) { return i.s.x - (int)MON.left; }; eyes[BI].bar.watch(a(B->dock), a(B->dock) + B->dock.s.g.W, a(B->stat), a(B->stat) + B->stat.s.g.W); eyes[BI].poke(); }
 
 static void place() {   // centraliza os apps; se encostar na ilha da direita, desloca e depois encolhe
-    float L0 = MON.left + cfg.side * S, R0 = MON.right - cfg.side * S, sysL = R0 - stat.width.t - 10 * S; dock.slotK = 1; dock.layout(); if (dock.width.t > sysL - L0) { dock.slotK = std::max(.45f, (sysL - L0 - 10 * S) / dock.width.t); dock.layout(); }
-    float hw = dock.width.t / 2, c = cfg.align > .5f ? (MON.left + MON.right) / 2.f : L0 + hw; if (c + hw > sysL) c = sysL - hw; dock.center = std::floor(std::max(c, L0 + hw)); stat.center = std::floor(R0);
-    float gap = R0 - stat.width.t - (dock.center + hw) - 6 * S; dock.limR = std::max(gap, 0.f); dock.limL = std::max(dock.center - hw - MON.left - 4 * S, 0.f); stat.limL = std::max(gap, 0.f); stat.limR = std::max(cfg.side - 4, 0.f) * S;
+    Island &D = B->dock, &T = B->stat; float L0 = MON.left + cfg.side * S, R0 = MON.right - cfg.side * S, sysL = T.off ? R0 : R0 - T.width.t - 10 * S; T.center = std::floor(R0); T.limR = std::max(cfg.side - 4, 0.f) * S; if (D.off) { T.limL = std::max(R0 - T.width.t - MON.left - 4 * S, 0.f); return; }
+    D.slotK = 1; D.layout(); if (D.width.t > sysL - L0) { D.slotK = std::max(.45f, (sysL - L0 - 10 * S) / D.width.t); D.layout(); }
+    float hw = D.width.t / 2, c = cfg.align > .5f ? (MON.left + MON.right) / 2.f : L0 + hw; if (c + hw > sysL) c = sysL - hw; D.center = std::floor(std::max(c, L0 + hw));
+    float gap = T.off ? MON.right - (D.center + hw) - 4 * S : R0 - T.width.t - (D.center + hw) - 6 * S; D.limR = std::max(gap, 0.f); D.limL = std::max(D.center - hw - MON.left - 4 * S, 0.f); T.limL = std::max(gap, 0.f);
 }
-static void syncApps() {
-    auto& v = dock.items; vector<Item> n; float slot = cfg.icon + cfg.gap; static Levels grid; static float gk = 0; float key = cfg.icon * 1000 + cfg.zoom * 10 + S + cfg.logo * 1e5f; if (gk != key) { gk = key; grid = cfg.logo > .5f ? logoLevels(cfg.icon * .74f, S, cfg.zoom) : nullptr; if (!grid) grid = glyphLevels(G_GRID, cfg.icon * .74f, S, cfg.zoom); }
-    if (cfg.start > .5f) { Item* e = 0; for (auto& i : v) if (i.k == K_START && !i.dying) e = &i; if (e) n.push_back(*e); else { Item s; s.k = K_START; s.tip = TL(L"Iniciar"); n.push_back(s); } auto& i = n.back(); i.lv = grid; i.w = slot; i.g = cfg.icon * .74f; }
-    for (auto& a : apps.list) { Item* e = 0; for (auto& i : v) if (i.app == a && !i.dying) e = &i; if (e) n.push_back(*e); else { Item i; i.k = K_APP; i.app = a; n.push_back(i); } auto& i = n.back(); i.lv = a->lv; i.w = slot; i.g = cfg.icon;
-        bool act = std::find(a->wins.begin(), a->wins.end(), lastFg) != a->wins.end() && !IsIconic(lastFg); if (act) a->flash = false; i.in.t = a->wins.empty() ? 0 : act ? 16 : a->wins.size() > 1 ? 9 : 4;
-        i.tip = a->wins.size() == 1 ? winText(a->wins[0]) : a->name; if (a->wins.size() > 1) i.tip += L"  \u00B7  " + std::to_wstring(a->wins.size()) + TL(L" janelas"); }
+static void syncAppsHere() {
+    if (B->dock.off) { place(); return; } auto& v = B->dock.items; vector<Item> n; float slot = cfg.icon + cfg.gap; float key = cfg.icon * 1000 + cfg.zoom * 10 + S + cfg.logo * 1e5f; if (B->gk != key) { B->gk = key; B->grid = cfg.logo > .5f ? logoLevels(cfg.icon * .74f, S, cfg.zoom) : nullptr; if (!B->grid) B->grid = glyphLevels(G_GRID, cfg.icon * .74f, S, cfg.zoom); }
+    if (cfg.start > .5f) { Item* e = 0; for (auto& i : v) if (i.k == K_START && !i.dying) e = &i; if (e) n.push_back(*e); else { Item s; s.k = K_START; n.push_back(s); } auto& i = n.back(); i.tip = TL(L"Iniciar"); i.lv = B->grid; i.w = slot; i.g = cfg.icon * .74f; }
+    for (auto& a : apps.list) { vector<HWND> w = here(*a); if (w.empty() && !a->pinned) continue; Item* e = 0; for (auto& i : v) if (i.app == a && !i.dying) e = &i; if (e) n.push_back(*e); else { Item i; i.k = K_APP; i.app = a; n.push_back(i); } auto& i = n.back(); i.lv = apps.levels(*a, px(cfg.icon)); i.w = slot; i.g = cfg.icon;
+        bool act = std::find(w.begin(), w.end(), lastFg) != w.end() && !IsIconic(lastFg); if (act) a->flash = false; i.in.t = w.empty() ? 0 : act ? 16 : w.size() > 1 ? 9 : 4;
+        i.tip = w.size() == 1 ? winText(w[0]) : a->name; if (w.size() > 1) i.tip += L"  \u00B7  " + std::to_wstring(w.size()) + TL(L" janelas"); }
     for (size_t q = 0; q < v.size(); q++) { auto& i = v[q]; bool gone = true; for (auto& k : n) if (k.k == i.k && k.app == i.app) gone = false; if (gone) { i.dying = true; i.ap.t = 0; n.insert(n.begin() + std::min(q, n.size()), i); } }
-    peek.stale = true; v = n; place(); dock.hot = dock.inside ? dock.at() : -1; dock.aim();
+    peek.stale = true; v = n; place(); B->dock.hot = B->dock.inside ? B->dock.at() : -1; B->dock.aim();
 }
+static void syncApps() { each(syncAppsHere); }
 static void syncIfChanged() {
-    static wstring last; wstring q; for (auto& a : apps.list) { bool act = std::find(a->wins.begin(), a->wins.end(), lastFg) != a->wins.end() && !IsIconic(lastFg); q += std::to_wstring(a->uid) + L"|" + std::to_wstring(a->wins.size()) + (act ? L"a" : a->flash ? L"f" : L"-") + (a->wins.size() == 1 ? winText(a->wins[0]) : L"") + L"\n"; }
-    if (q != last) { last = q; syncApps(); }
+    each([] { wstring q; for (auto& a : apps.list) { vector<HWND> w = here(*a); bool act = std::find(w.begin(), w.end(), lastFg) != w.end() && !IsIconic(lastFg); q += std::to_wstring(a->uid) + L"|" + std::to_wstring(w.size()) + (act ? L"a" : a->flash ? L"f" : L"-") + (w.size() == 1 ? winText(w[0]) : L"") + L"\n"; }
+        if (q != scr[BI].last) { scr[BI].last = q; syncAppsHere(); } });
 }
 static wstring fmtTime() { wchar_t b[64]; GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, 0, 0, b, 64); return b; }
 static wstring fmtDate(const wchar_t* f) { wchar_t b[128]; GetDateFormatEx(localeName(), f ? 0 : DATE_LONGDATE, 0, f, b, 128, 0); wstring s = b; if (f) s.erase(std::remove(s.begin(), s.end(), L'.'), s.end()); return s; }
-static void syncStat() {
-    wstring T = fmtTime(), D = fmtDate(LANG == L_EN ? L"ddd, MMM d" : LANG == L_FR ? L"ddd d MMM" : L"ddd, d MMM"); auto& v = stat.items; vector<Item> n; float gs = std::clamp(cfg.icon * .68f, 15.f, cfg.height * .56f), Z = 1 + (cfg.zoom - 1) * .8f, sp = cfg.gap * .94f, F = std::clamp(cfg.height / 48, .84f, 1.3f);
+static void syncStatHere() {
+    if (B->stat.off) { place(); return; } const bool slim = BI && cfg.mons > 2.5f; bool& statInk = scr[BI].ink;      // slim: so a hora
+    wstring T = fmtTime(), D = fmtDate(LANG == L_EN ? L"ddd, MMM d" : LANG == L_FR ? L"ddd d MMM" : L"ddd, d MMM"); auto& v = B->stat.items; vector<Item> n; float gs = std::clamp(cfg.icon * .68f, 15.f, cfg.height * .56f), Z = 1 + (cfg.zoom - 1) * .8f, sp = cfg.gap * .94f, F = std::clamp(cfg.height / 48, .84f, 1.3f);
     auto add = [&](Kind k, float w, float g, Levels l, wstring t) { Item i; i.k = k; for (auto& o : v) if (o.k == k && !o.dying) i = o; i.w = w; i.g = g; i.lv = l; i.tip = t; n.push_back(i); };
     auto two = [&](Kind k, Glyph g, float d, float w, float val, int st, wstring t) { add(k, w, d, glyphLevels(g, d, S, Z, val, st), t); };
-    if (cfg.chev > .5f) two(K_CHEV, G_CHEVRON, gs * .9f, gs + sp, 0, 0, TL(L"\u00CDcones ocultos"));
+    if (!slim && cfg.chev > .5f) two(K_CHEV, G_CHEVRON, gs * .9f, gs + sp, 0, 0, TL(L"\u00CDcones ocultos"));
     wstring nn = sys.netName.empty() ? (sys.net == 1 ? L"Wi-Fi" : TL(L"Rede")) : sys.netName; if (sys.net == 1 && sys.quality >= 0) nn += L"  \u00B7  " + std::to_wstring(sys.quality) + L"%";
-    if (cfg.net > .5f) two(K_NET, sys.net == 1 ? G_WIFI : sys.net == 2 ? G_ETH : G_NONET, gs, gs + sp, sys.bars, 0, sys.net ? nn : TL(L"Sem conex\u00E3o"));
-    if (cfg.vol > .5f) two(K_VOL, G_VOL, gs, gs + sp, sys.vol, sys.mute || !sys.audio, !sys.audio ? TL(L"Sem dispositivo de som") : sys.mute ? TL(L"Volume: mudo") : TL(L"Volume: ") + std::to_wstring((int)std::lround(sys.vol * 100)) + L"%");
-    if (sys.bat && cfg.bat > .5f) two(K_BAT, G_BAT, gs * 1.1f, gs * 1.1f * 1.25f + sp * .9f, sys.pct / 100.f, sys.chg, TL(L"Bateria: ") + std::to_wstring(sys.pct) + L"%" + (sys.chg ? TL(L", na tomada") : L""));
-    bool dt = cfg.date > .5f; statInk = stat.s.dark.t > .5f; float f1 = (dt ? 13.5f : 15) * F * S, f2 = 11.5f * F * S, tw = std::max(TX.width(T, f1, true), dt ? TX.width(D, f2, false) : 0.f) / S; int cw = px(tw) + 6, ch = px(34 * F); Sprite c = TextEngine::blank(cw, ch);
+    if (!slim && cfg.net > .5f) two(K_NET, sys.net == 1 ? G_WIFI : sys.net == 2 ? G_ETH : G_NONET, gs, gs + sp, sys.bars, 0, sys.net ? nn : TL(L"Sem conex\u00E3o"));
+    if (!slim && cfg.vol > .5f) two(K_VOL, G_VOL, gs, gs + sp, sys.vol, sys.mute || !sys.audio, !sys.audio ? TL(L"Sem dispositivo de som") : sys.mute ? TL(L"Volume: mudo") : TL(L"Volume: ") + std::to_wstring((int)std::lround(sys.vol * 100)) + L"%");
+    if (!slim && sys.bat && cfg.bat > .5f) two(K_BAT, G_BAT, gs * 1.1f, gs * 1.1f * 1.25f + sp * .9f, sys.pct / 100.f, sys.chg, TL(L"Bateria: ") + std::to_wstring(sys.pct) + L"%" + (sys.chg ? TL(L", na tomada") : L""));
+    bool dt = cfg.date > .5f; statInk = B->stat.s.dark.t > .5f; float f1 = (dt ? 13.5f : 15) * F * S, f2 = 11.5f * F * S, tw = std::max(TX.width(T, f1, true), dt ? TX.width(D, f2, false) : 0.f) / S; int cw = px(tw) + 6, ch = px(34 * F); Sprite c = TextEngine::blank(cw, ch);
     TX.draw(c, T, f1, true, 0, 0, cw, (dt ? 18 : 34) * F * S, 1, 1, statInk); if (dt) TX.draw(c, D, f2, false, 0, 17 * S * F, cw, 16 * S * F, 1, .92f, statInk); add(K_CLOCK, tw + 26, 0, std::make_shared<vector<Sprite>>(1, std::move(c)), fmtDate(0));
-    v = n; stat.layout(); place(); stat.hot = stat.inside ? stat.at() : -1; stat.aim(); if (stat.inside && stat.hot >= 0 && tip.vis && !panel.open) tip.want = v[stat.hot].tip;
+    v = n; B->stat.layout(); place(); B->stat.hot = B->stat.inside ? B->stat.at() : -1; B->stat.aim(); if (B->stat.inside && B->stat.hot >= 0 && tip.vis && !panel.open) tip.want = v[B->stat.hot].tip;
 }
+static void syncStat() { each(syncStatHere); }
 
 // ---------------- barra original ----------------
-static HWND realBar = 0; static bool barReg = false;
-static void reserve() {      // reserva o espaco das ilhas para as janelas maximizadas nao passarem por baixo
-    if (testing) return; APPBARDATA a{}; a.cbSize = sizeof a; a.hWnd = ctrl; a.uCallbackMessage = WM_APP + 9; if (!barReg) barReg = SHAppBarMessage(ABM_NEW, &a);
+static ULONGLONG frontAt = 0, chaseAt = 0;      // conferir de novo se a nossa bandeja esta na frente; procurar icones que faltam
+static HWND realBar = 0; static vector<HWND> sideBars;      // a barra do Windows e as que ele abre nos outros monitores
+static void reserveHere() {      // reserva o espaco das ilhas para as janelas maximizadas nao passarem por baixo
+    if (testing || scr[BI].asleep) return; APPBARDATA a{}; a.cbSize = sizeof a; a.hWnd = scr[BI].aux; a.uCallbackMessage = WM_APP + 9; if (!scr[BI].reg) scr[BI].reg = SHAppBarMessage(ABM_NEW, &a);
     a.uEdge = ABE_BOTTOM; a.rc = MON; int want = MON.bottom - px(cfg.height + 2 * cfg.margin); a.rc.top = want; SHAppBarMessage(ABM_QUERYPOS, &a); a.rc.top = std::min((LONG)want, a.rc.bottom - 1); SHAppBarMessage(ABM_SETPOS, &a);
 }
-static HWINEVENTHOOK showHook = 0; static DWORD hookTid = 0;
-static void CALLBACK onShow(HWINEVENTHOOK, DWORD, HWND h, LONG o, LONG, DWORD, DWORD) { if (h == realBar && o == OBJID_WINDOW && h) ShowWindowAsync(h, SW_HIDE); }
+static void reserve() { each(reserveHere); }
+static vector<HWINEVENTHOOK> showHooks; static vector<DWORD> hookTids;
+static bool isSide(HWND h) { return std::find(sideBars.begin(), sideBars.end(), h) != sideBars.end(); }
+static void CALLBACK onShow(HWINEVENTHOOK, DWORD e, HWND h, LONG o, LONG, DWORD, DWORD) { if (e != EVENT_OBJECT_SHOW) { tray.front(); return; } if (h && o == OBJID_WINDOW && (h == realBar || isSide(h))) ShowWindowAsync(h, SW_HIDE); }
 static void CALLBACK onEvent(HWINEVENTHOOK, DWORD e, HWND h, LONG, LONG, DWORD, DWORD) {
-    if (e == EVENT_SYSTEM_MOVESIZESTART) moving = h; if (e == EVENT_SYSTEM_MOVESIZEEND) moving = (HWND)0; if (mode != SLEEP) boost(); if (e == EVENT_SYSTEM_FOREGROUND) { moving = (HWND)0; slowAt = 0; if (!refreshAt) refreshAt = now() + 40; }
+    if (e == EVENT_SYSTEM_MOVESIZESTART) moving = h; if (e == EVENT_SYSTEM_MOVESIZEEND) { moving = (HWND)0; if (split() && !refreshAt) refreshAt = now() + 60; } if (mode != SLEEP) boost(); if (e == EVENT_SYSTEM_FOREGROUND) { moving = (HWND)0; slowAt = 0; if (!testing) { tray.front(); frontAt = now() + 250; } if (!refreshAt) refreshAt = now() + 40; }
 }
+static vector<HWND> windowsSide() { vector<HWND> v; HWND h = 0; while ((h = FindWindowExW(0, h, L"Shell_SecondaryTrayWnd", 0))) v.push_back(h); return v; }
 static void hideReal() {
-    if (testing) return; HWND r = Tray::real(); if (r != realBar) { realBar = r; barReg = false; if (r) reserve(); }     // o explorer reiniciou
-    DWORD pid = 0, tid = r ? GetWindowThreadProcessId(r, &pid) : 0; if (tid != hookTid) { if (showHook) UnhookWinEvent(showHook); hookTid = tid; showHook = tid ? SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, 0, onShow, pid, tid, WINEVENT_OUTOFCONTEXT) : 0; }
-    if (r && IsWindowVisible(r)) ShowWindowAsync(r, SW_HIDE); tray.front();
+    if (testing) return; HWND r = Tray::real(); if (r != realBar) { realBar = r; for (auto& q : scr) q.reg = false; if (r) reserve(); }     // o explorer reiniciou
+    vector<HWND> side; for (HWND h : windowsSide()) { HMONITOR m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); bool ours = false; for (int i = 1; i < MAXB; i++) ours |= scr[i].on && scr[i].hm == m; if (ours) side.push_back(h); else if (isSide(h)) ShowWindowAsync(h, SW_SHOWNA); } sideBars = side;      // a opcao foi desligada: a barra do Windows volta naquele monitor
+    vector<DWORD> tids; DWORD pid = 0; if (r) tids.push_back(GetWindowThreadProcessId(r, &pid)); for (HWND h : side) { DWORD t = GetWindowThreadProcessId(h, 0); if (std::find(tids.begin(), tids.end(), t) == tids.end()) tids.push_back(t); }
+    if (tids != hookTids) { for (auto h : showHooks) if (h) UnhookWinEvent(h); showHooks.clear(); hookTids = tids; for (DWORD t : tids) { auto hook = [&](DWORD q) { HWINEVENTHOOK k = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER, 0, onShow, pid, q, WINEVENT_OUTOFCONTEXT); if (k) showHooks.push_back(k); return k != 0; }; if (!hook(t)) { hook(0); break; } } }      // se o filtro por thread for recusado, ouve o explorer inteiro
+    if (r && IsWindowVisible(r)) ShowWindowAsync(r, SW_HIDE); for (HWND h : side) if (IsWindowVisible(h)) ShowWindowAsync(h, SW_HIDE); tray.front();
 }
-static void restoreBar() { HWND r = Tray::real(); if (r) { ShowWindow(r, SW_SHOWNA); SetWindowPos(r, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } }
+static void restoreBar() { vector<HWND> v = windowsSide(); if (HWND r = Tray::real()) v.push_back(r); for (HWND h : v) { ShowWindow(h, SW_SHOWNA); SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } }
 static void keys(std::initializer_list<WORD> k) {
     vector<INPUT> v; auto add = [&](WORD c, DWORD f) { INPUT i{}; i.type = INPUT_KEYBOARD; i.ki.wVk = c; i.ki.dwFlags = f | (c == VK_LWIN ? KEYEVENTF_EXTENDEDKEY : 0); v.push_back(i); };
     for (WORD c : k) add(c, 0); for (auto i = k.end(); i != k.begin();) add(*--i, KEYEVENTF_KEYUP); SendInput((UINT)v.size(), v.data(), sizeof(INPUT));
 }
-static void restyle() { dock.s.dirty = stat.s.dirty = panel.s.dirty = tip.s.dirty = true; }
+static void restyle() { each([] { B->dock.s.dirty = B->stat.s.dirty = true; }); panel.s.dirty = tip.s.dirty = true; }
 static void run(const wchar_t* f) { wstring s = f; std::thread([s] { CoInitializeEx(0, COINIT_APARTMENTTHREADED); ShellExecuteW(0, 0, s.c_str(), 0, 0, SW_SHOWNORMAL); CoUninitialize(); }).detach(); }
 
 // ---------------- aplicar mudancas ----------------
-static float demoT = 0; static void openUi(); static bool uiFront() { return uiWnd && GetForegroundWindow() == uiWnd; }
-static void applyShots() { wallStale = true; peek.kill(); peek.reset(); for (Surface* s : { &dock.s, &stat.s, &tip.s, &panel.s, &peek.s }) { s->affinity(); s->needBlur = -1; } dock.s.g.W = stat.s.g.W = 0; }
+static double demoT = 0; static void openUi();
+static void applyShots() { staleWalls(); peek.kill(); peek.reset(); for (Surface* s : { &tip.s, &panel.s, &peek.s }) { s->affinity(); s->needBlur = -1; } each([] { for (Surface* s : { &B->dock.s, &B->stat.s }) if (s->h) { s->affinity(); s->needBlur = -1; s->g.W = 0; } }); }
+static float maxScale() { float k = 1; for (auto& q : scr) if (q.on) k = std::max(k, q.S); return k; } static int iconMax() { return (int)std::lround(cfg.icon * maxScale()); }      // tamanho na tela de maior escala
 static void apply(bool geometry) {      // vale na hora, enquanto o controle e arrastado
-    style = liveStyle(); if (geometry) { apps.resize(px(cfg.icon), cfg.zoom); syncStat(); syncApps(); } dock.s.needBlur = stat.s.needBlur = -1; restyle(); dock.dirty = stat.dirty = true; boost();
+    style = liveStyle(); if (geometry) { apps.resize(iconMax(), cfg.zoom); syncStat(); syncApps(); } restyle(); each([] { B->dock.s.needBlur = B->stat.s.needBlur = -1; B->dock.dirty = B->stat.dirty = true; }); boost();
 }
 static void (*onSaved)(bool) = 0;
 static void setAuto(int); static void keepOwn();
 static void commit() { keepOwn(); if (apps.need() > apps.srcPx) { apps.sharpen(); syncApps(); } reserve(); bool ok = saveCfg(); if (onSaved) onSaved(ok); slowAt = 0; }     // ao soltar: grava e reserva o espaco certo na tela
 static void setLang(int i); static void setRt(bool on); static void setLite(bool on); static void rtSync(); static void setAuto(int m); static void autoTick(bool force); static void keepOwn(); static void openSound();
 static void demoHover() { demoT = secs() + 1.6f; }
-static vector<PI> settings() {
+static vector<PI> settings() {      // so o que se usa no dia a dia; idioma, inicio com o Windows, previas e estilo automatico ficam na janela de personalizacao
     vector<PI> v; auto add = [&](PT t, const wchar_t* s, std::function<void()> f = {}, bool on = false) { PI p; p.t = t; p.text = s; p.fn = f; p.on = on; v.push_back(p); };
     add(P_ROW, TL(L"Personalizar\u2026"), [] { panel.close(); openUi(); }); add(P_SEP, L"");
-    add(P_TOGGLE, TL(L"Abrir ao iniciar o Windows"), [] { setAutostart(!autostart()); }, autostart());
-    add(P_TOGGLE, TL(L"Pr\u00E9via das janelas"), [] { cfg.peek = cfg.peek < .5f; if (cfg.peek < .5f) peek.hide(); saveCfg(); }, cfg.peek > .5f);
     if (live) add(P_TOGGLE, TL(L"Vidro em tempo real"), [] { setRt(cfg.rt < .5f); }, cfg.rt > .5f);
     add(P_TOGGLE, TL(L"Modo leve (jogos em janela)"), [] { setLite(cfg.lite < .5f); }, cfg.lite > .5f);
-    { PI p; p.t = P_ROW; p.text = TL(L"Estilo autom\u00E1tico"); p.sub = cfg.aut > 1.5f ? TL(L"Papel de parede") : cfg.aut > .5f ? TL(L"Dia e noite") : TL(L"Desligado"); p.fn = [] { setAuto(((int)cfg.aut + 1) % 3); panel.refresh(); }; v.push_back(p); }
-    { PI p; p.t = P_ROW; p.text = TL(L"Idioma"); p.sub = langName((int)cfg.lang); p.fn = [] { setLang(((int)cfg.lang + 1) % 4); panel.refresh(); }; v.push_back(p); }
     if (sys.audio) add(P_ROW, TL(L"Sa\u00EDda de som e volumes\u2026"), [] { panel.close(); openSound(); });
     add(P_SEP, L""); add(P_ROW, TL(L"Gerenciador de Tarefas"), [] { panel.close(); run(L"taskmgr.exe"); }); add(P_ROW, TL(L"Fechar o LucidIsland"), [] { panel.close(); quitting = true; }); return v;
 }
@@ -506,8 +563,8 @@ static void ownIcon(bool on) {
     NOTIFYICONDATAW n{}; n.cbSize = sizeof n; n.hWnd = ctrl; n.uID = 1; n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; n.uCallbackMessage = WM_APP + 4; static HICON ic = (HICON)LoadImageW(HI, MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, 0); n.hIcon = ic; lstrcpyW(n.szTip, APP);
     if (on) tray.own(ctrl, 1, n.uCallbackMessage, ic, n.szTip); Shell_NotifyIconW(on ? NIM_ADD : NIM_DELETE, &n);
 }
-static void trayMenu() {      // abre sobre a seta da bandeja
-    float x = stat.center - 145 * S; for (auto& i : stat.items) if (i.k == K_CHEV) x = stat.restX(i); panel.bottom = stat.s.y + stat.s.g.sy - 9 * S; panel.show(-9, x, 290, settings);
+static void trayMenu() {      // abre sobre a seta da bandeja, na tela em que a pessoa estava
+    int k = panel.mon; if (!scr[k].on || scr[k].asleep) for (k = 0; k < MAXB - 1 && (!scr[k].on || scr[k].asleep);) k++; Use u(k); float x = B->stat.center - 145 * S; for (auto& i : B->stat.items) if (i.k == K_CHEV) x = B->stat.restX(i); panel.bottom = topY(); panel.show(-9, x, 290, settings);
 }
 // ---------------- painel rapido: rede, volume, brilho e bateria ----------------
 static vector<PI> quick() {     // desenhado pelo proprio Ilhas, por isso abre na hora
@@ -533,46 +590,70 @@ static vector<PI> sound() {      // segunda pagina do painel rapido
     if (cfg.mix > .5f) { add(P_HEAD, TL(L"Volume de cada app"), L"", Sprite(), {}); int k = 0; for (auto& a : q.apps) { if (k++ == 6) break; PI* p = add(P_SLIDER, a.mute ? a.name + TL(L" (mudo)") : a.name, L"", a.icon.ok() ? a.icon : glyph(G_VOL, 20, S, 1, 0), [k = a.key, m = a.mute] { mixer.silence(k, !m); panel.refresh(); }); p->v = a.mute ? 0 : a.vol; p->on = a.mute; p->set = [k = a.key](float f) { mixer.volume(k, f); }; } if (q.apps.empty()) add(P_ROW, TL(L"Nenhum app usando o som"), L"", Sprite(), {}); }
     add(P_SEP, L"", L"", Sprite(), {}); add(P_ROW, TL(L"Configura\u00E7\u00F5es de som do Windows"), L"", Sprite(), [] { panel.close(); run(L"ms-settings:sound"); }); return v;
 }
+// ---------------- calendario ----------------
+static struct Cal { int y = 0, m = 0, sel = 0; bool year = false; } cal;      // mes na tela, dia escolhido (dias desde 1970) e se mostra os 12 meses
+static int dayNo(int y, int m, int d) { y -= m <= 2; int e = (y >= 0 ? y : y - 399) / 400, o = y - e * 400, q = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1; return e * 146097 + o * 365 + o / 4 - o / 100 + q - 719468; }
+static SYSTEMTIME dayOf(int z) { SYSTEMTIME t{}; t.wDayOfWeek = (WORD)(((z + 4) % 7 + 7) % 7); z += 719468; int e = (z >= 0 ? z : z - 146096) / 146097, d = z - e * 146097, y = (d - d / 1460 + d / 36524 - d / 146096) / 365, q = d - (365 * y + y / 4 - y / 100), p = (5 * q + 2) / 153; t.wDay = (WORD)(q - (153 * p + 2) / 5 + 1); t.wMonth = (WORD)(p + (p < 10 ? 3 : -9)); t.wYear = (WORD)(y + e * 400 + (t.wMonth <= 2)); return t; }
+static int today() { SYSTEMTIME t; GetLocalTime(&t); return dayNo(t.wYear, t.wMonth, t.wDay); }
+static int weekStart() { if (cfg.week > .5f) return cfg.week < 1.5f ? 0 : 1; wchar_t b[8] = L"6"; GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IFIRSTDAYOFWEEK, b, 8); return ((b[0] - L'0') + 1) % 7; }      // 0 = domingo
+static wstring dayText(int z, const wchar_t* f) { SYSTEMTIME t = dayOf(z); wchar_t b[96] = L""; GetDateFormatEx(localeName(), 0, &t, f, b, 96, 0); return b; }
+static wstring capital(wstring s) { if (!s.empty()) CharUpperBuffW(&s[0], 1); return s; }
+static void calGo(int y, int m, int dir) { while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; } if (y < 1700 || y > 2900 || (y == cal.y && m == cal.m && dir)) return; cal.y = y; cal.m = m; panel.flip(dir); }
+static void calStep(int d) { if (cal.year) calGo(cal.y + d, cal.m, d); else calGo(cal.y, cal.m + d, d); }
+static void calToday() { SYSTEMTIME t = dayOf(today()); int d = t.wYear * 12 + t.wMonth - cal.y * 12 - cal.m; cal.sel = today(); bool y = cal.year; cal.year = false; if (d || y) { cal.y = t.wYear; cal.m = t.wMonth; panel.flip(d > 0 ? 1 : d < 0 ? -1 : 0); } else panel.refresh(); }
+static vector<PI> calendar() {
+    vector<PI> v; auto add = [&](PT t, wstring s, wstring sub, std::function<void()> f) { PI p; p.t = t; p.text = s; p.sub = sub; p.fn = f; v.push_back(p); return &v.back(); }; int now_ = today(), d = cal.sel - now_; SYSTEMTIME nt = dayOf(now_); bool away = d || cal.year || cal.y != nt.wYear || cal.m != nt.wMonth;
+    wstring rel = !d ? TL(L"hoje") : d == 1 ? TL(L"amanh\u00E3") : d == -1 ? TL(L"ontem") : d > 0 ? TL(L"daqui a {} dias", d) : TL(L"h\u00E1 {} dias", -d); const wchar_t* full = LANG == L_EN ? L"MMMM d, yyyy" : LANG == L_FR ? L"d MMMM yyyy" : L"d 'de' MMMM 'de' yyyy";
+    float nw = std::ceil(TX.width(TL(L"Hoje"), 12.5f * S, true) / S) + 26; add(P_DATE, capital(dayText(cal.sel, full)), capital(dayText(cal.sel, L"dddd")) + L"  \u00B7  " + rel, {})->v = away ? nw : 0; if (away) add(P_NOW, TL(L"Hoje"), L"", calToday)->v = nw;
+    int first = dayNo(cal.y, cal.m, 1); add(P_MONTH, cal.year ? std::to_wstring(cal.y) : capital(dayText(first, LANG == L_PT ? L"MMMM 'de' yyyy" : L"MMMM yyyy")), L"", [] { cal.year = !cal.year; panel.flip(0); }); for (int i = 0; i < 2; i++) add(P_ARROW, L"", L"", [i] { calStep(i ? 1 : -1); })->chip = i;
+    if (cal.year) for (int m = 1; m <= 12; m++) { PI* p = add(P_MON, capital(dayText(dayNo(cal.y, m, 1), L"MMMM")), L"", [m] { cal.year = false; cal.m = m; panel.flip(0); }); p->v = 1; p->on = cal.y == nt.wYear && m == nt.wMonth; p->chip = m == cal.m; }
+    else {
+        int ws = weekStart(), z = first - ((dayOf(first).wDayOfWeek - ws) + 7) % 7; wstring names; for (int i = 0; i < 7; i++) { wstring q = dayText(z + i, L"ddd"); q.erase(std::remove(q.begin(), q.end(), L'.'), q.end()); names += q + (i < 6 ? L"\n" : L""); } add(P_DOW, names, L"", {});
+        for (int i = 0; i < 42; i++) { SYSTEMTIME t = dayOf(z + i); bool in = t.wMonth == cal.m; PI* p = add(P_DAY, std::to_wstring(t.wDay), L"", [q = z + i, in, y = (int)t.wYear, m = (int)t.wMonth, back = i < 15] { cal.sel = q; if (in) panel.refresh(); else calGo(y, m, back ? -1 : 1); }); p->v = in ? 1 : .38f; p->on = z + i == now_; p->chip = z + i == cal.sel; }
+    }
+    add(P_SEP, L"", L"", {}); add(P_ROW, TL(L"Notifica\u00E7\u00F5es do Windows"), L"", [] { panel.close(); keys({ VK_LWIN, 'N' }); }); add(P_ROW, TL(L"Ajustar data e hora"), L"", [] { panel.close(); run(L"ms-settings:dateandtime"); }); return v;
+}
+static void openCal(float x) { cal.sel = today(); SYSTEMTIME t = dayOf(cal.sel); cal.y = t.wYear; cal.m = t.wMonth; cal.year = false; panel.show(CALEND, x, 318, calendar); }
 static vector<PI> trayItems() {
-    vector<PI> v; auto all = tray.visible(); std::stable_partition(all.begin(), all.end(), [](TrayIcon* t) { return t->h == ctrl; }); for (TrayIcon* t : all) { PI p; p.t = P_CELL; p.icon = t->s; p.text = t->tip.substr(0, t->tip.find_first_of(L"\r\n")); HWND h = t->h; UINT id = t->uid; p.cell = [h, id](bool r) { for (auto& i : tray.icons) if (i.h == h && i.uid == id) { Tray::click(i, r); break; } }; v.push_back(p); }
+    vector<PI> v; auto all = tray.visible(); std::stable_partition(all.begin(), all.end(), [](TrayIcon* t) { return t->h == ctrl; }); for (TrayIcon* t : all) { PI p; p.t = P_CELL; p.icon = tray.px == px(20) || !t->s.ok() ? t->s : resample(t->s.px.data(), t->s.w, t->s.h, px(20)); p.text = t->tip.substr(0, t->tip.find_first_of(L"\r\n")); HWND h = t->h; UINT id = t->uid; p.cell = [h, id](bool r) { for (auto& i : tray.icons) if (i.h == h && i.uid == id) { Tray::click(i, r); break; } }; v.push_back(p); }
     if (v.empty()) { PI p; p.t = P_HEAD; p.text = TL(L"Nenhum \u00EDcone na bandeja"); v.push_back(p); } return v;
 }
 static std::function<vector<PI>()> windowList(std::shared_ptr<App> a, bool menu) {
     return [a, menu] {
         vector<PI> v; auto row = [&](wstring s, std::function<void()> f) { PI p; p.t = P_ROW; p.text = s; p.fn = f; v.push_back(p); }; PI hd; hd.t = P_HEAD; hd.text = a->name; v.push_back(hd);
-        for (HWND h : a->wins) row(winText(h), [h] { panel.open = true; Apps::show(h); panel.close(); });
+        vector<HWND> w = here(*a); for (HWND h : w) row(winText(h), [h] { panel.open = true; Apps::show(h); panel.close(); });
         if (menu) {
-            if (!a->wins.empty()) { PI s; s.t = P_SEP; v.push_back(s); } row(a->wins.empty() ? TL(L"Abrir") : TL(L"Nova janela"), [a] { panel.close(); Apps::launch(*a); });
-            if (!a->wins.empty()) row(a->wins.size() > 1 ? TL(L"Fechar todas as janelas") : TL(L"Fechar janela"), [a] { for (HWND h : a->wins) PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0); panel.close(); });
+            if (!w.empty()) { PI s; s.t = P_SEP; v.push_back(s); } row(w.empty() ? TL(L"Abrir") : TL(L"Nova janela"), [a] { panel.close(); Apps::launch(*a); });
+            if (!w.empty()) row(w.size() > 1 ? TL(L"Fechar todas as janelas") : TL(L"Fechar janela"), [w] { for (HWND h : w) PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0); panel.close(); });
         }
         return v;
     };
 }
 void Island::click(int n, bool right, bool mid) {
-    { auto a = !sysIsle && n >= 0 ? items[n].app : nullptr; if (a && !right && !mid && cfg.peek > .5f && a->wins.size() > 1 && !(GetKeyState(VK_SHIFT) & 0x8000)) { panel.close(); peek.now_(a, s.x + itemX(items[n]), s.y + s.g.sy - over - 8 * S); return; } peek.hide(); peek.block = a; }      // varias janelas: o clique mostra as miniaturas na hora
-    tip.hide(); float ax = n >= 0 ? s.x + itemX(items[n]) : s.x + L.x; panel.bottom = s.y + s.g.sy - 9 * S; int key = n >= 0 ? items[n].id() : 1; bool qk = n >= 0 && !right && !mid && (items[n].k == K_NET || items[n].k == K_VOL || items[n].k == K_BAT); if (right) key = -key - 1; if (qk) key = QUICK; if (panel.open) { bool same = panel.key == key; if (same) { panel.dismiss(); return; } panel.close(); }
+    { auto a = !sysIsle && n >= 0 ? items[n].app : nullptr; if (a && !right && !mid && cfg.peek > .5f && here(*a).size() > 1 && !(GetKeyState(VK_SHIFT) & 0x8000)) { panel.close(); peek.now_(a, s.x + itemX(items[n]), s.y + s.g.sy - over - 8 * S); return; } peek.hide(); peek.block = a; }      // varias janelas: o clique mostra as miniaturas na hora
+    tip.hide(); float ax = n >= 0 ? s.x + itemX(items[n]) : s.x + L.x; panel.bottom = topY(); int key = n >= 0 ? items[n].id() : 1; bool qk = n >= 0 && !right && !mid && (items[n].k == K_NET || items[n].k == K_VOL || items[n].k == K_BAT); if (right) key = -key - 1; if (qk) key = QUICK; if (n >= 0 && !right && items[n].k == K_CLOCK) key = CALEND; if (panel.open) { bool same = panel.key == key && panel.mon == BI; if (same) { panel.dismiss(); return; } panel.close(); }
     if (n < 0) { if (right) panel.show(key, ax, 290, settings); return; } Item& i = items[n];
     if (i.k == K_APP) {
-        auto a = i.app; if (right) { panel.show(key, ax, 260, windowList(a, true)); return; } if (mid || a->wins.empty() || (GetKeyState(VK_SHIFT) & 0x8000)) { Apps::launch(*a); return; }
-        if (a->wins.size() > 1) { panel.show(key, ax, 280, windowList(a, false)); return; } HWND h = a->wins[0]; if (h == lastFg && !IsIconic(h)) PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0); else Apps::show(h); return;
+        auto a = i.app; if (right) { panel.show(key, ax, 260, windowList(a, true)); return; } vector<HWND> w = here(*a); if (w.empty() && !a->wins.empty() && !mid) { Apps::show(a->wins[0]); return; } if (mid || w.empty() || (GetKeyState(VK_SHIFT) & 0x8000)) { Apps::launch(*a); return; }      // aberto so em outra tela: vai ate la
+        if (w.size() > 1) { panel.show(key, ax, 280, windowList(a, false)); return; } HWND h = w[0]; if (h == lastFg && !IsIconic(h)) PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0); else Apps::show(h); return;
     }
     if (right) { panel.show(key, ax, 290, settings); return; }
     switch (i.k) {
     case K_START: keys({ VK_LWIN }); break;
-    case K_CHEV: { size_t c = std::max<size_t>(tray.visible().size(), 1); panel.show(key, ax, c == 1 && tray.visible().empty() ? 200 : 14 + 42.f * std::min<size_t>(c, 5) + 2, trayItems); } break;
+    case K_CHEV: { if (!testing) tray.chase(); size_t c = std::max<size_t>(tray.visible().size(), 1); panel.show(key, ax, c == 1 && tray.visible().empty() ? 200 : 14 + 42.f * std::min<size_t>(c, 5) + 2, trayItems); } break;
     case K_VOL: if (mid) { mon_.tog = true; mon_.poke(); break; } [[fallthrough]];
     case K_NET: case K_BAT: page = 0; mixer.iconPx = px(22); panel.show(QUICK, ax, 318, [] { return page ? sound() : quick(); }); bt.show(true); if (cfg.outs > .5f || cfg.mix > .5f) mixer.show(true); brightAt = secs() + .3f; break;     // primeiro aparece, depois confere o brilho atual
-    case K_CLOCK: keys({ VK_LWIN, 'N' }); break;
+    case K_CLOCK: if (cfg.cal > .5f) openCal(ax); else keys({ VK_LWIN, 'N' }); break;
     default: break;
     }
 }
 
-static bool nightNow();
+static bool nightNow(); static void setMons(int m);
 static void setRt(bool); static void rtSync(); static wstring rtNote(); static void setLang(int i);
 #include "ui.h"
 // ---------------- vidro em tempo real ----------------
 static void rtSync() {      // a opcao so vale com o app em uso normal: jogo, bateria (se pedido) e modo leve desligam sozinhos
-    float f = std::min(cfg.rtFps, (float)hertz); rtGap = 1 / std::max(f, 24.f); bool go = live && cfg.rt > .5f && cfg.shots < .5f && mode == NORMAL && !(cfg.rtBat > .5f && sys.bat && !sys.chg); if (go != rtGo) { rtGo = go; watcher.poke(); }
+    for (int i = 0; i < MAXB; i++) eyes[i].gap = 1 / std::max(std::min(cfg.rtFps, (float)scr[i].hz), 24.f); bool go = live && cfg.rt > .5f && cfg.shots < .5f && mode == NORMAL && !(cfg.rtBat > .5f && sys.bat && !sys.chg); if (go != rtGo) { rtGo = go; for (int i = 0; i < MAXB; i++) if (scr[i].on) eyes[i].poke(); }
 }
 static void setRt(bool on) {
     if (on == (cfg.rt > .5f)) return; cfg.rt = on; if (!on) { cfg.lite = cfg.rtBack; cfg.rtBack = 0; } else { cfg.rtBack = cfg.lite; cfg.lite = 0;      // ao desligar, volta para o modo leve se era ele que estava em uso
@@ -580,15 +661,15 @@ static void setRt(bool on) {
 }
 static void setLang(int i) { cfg.lang = (float)i; setLanguage(i); saveCfg(); syncStat(); syncApps(); ownIcon(true); if (ui.h) { ui.build(); ui.redraw(); } }
 static void setLite(bool on) { cfg.lite = on; if (on) cfg.rt = 0; slowAt = 0; rtSync(); saveCfg(); if (ui.h) { ui.build(); ui.redraw(); } }
-static void meter(float t) {      // quantos quadros a barra realmente desenhou enquanto o fundo mudava
-    static float t0 = 0, tl = -9; static int n = 0; if (t - tl > .15f) { t0 = t; n = 0; } else n++; tl = t; if (t - t0 > .5f) { fpsSeen = n / (t - t0); t0 = t; n = 0; if (ui.h && ui.tab == Ui::NT - 1) ui.redraw(); }
+static void meter(double t) {      // quantos quadros a barra realmente desenhou enquanto o fundo mudava
+    static double t0 = 0, tl = -9; static int n = 0; if (t - tl > .15f) { t0 = t; n = 0; } else n++; tl = t; if (t - t0 > .5f) { fpsSeen = n / (t - t0); t0 = t; n = 0; if (ui.h && ui.tab == Ui::NT - 1) ui.redraw(); }
 }
 static wstring rtNote() {
     if (!live) return TL(L"Este computador n\u00E3o deixa o app ver o fundo em tempo real."); if (cfg.lite > .5f) return TL(L"Com o Modo leve, o vidro fica parado e gasta o m\u00EDnimo."); if (cfg.rt < .5f) return TL(L"Desligado, a barra acompanha o fundo a uns 30 quadros por segundo e gasta quase nada."); if (cfg.rtBat > .5f && sys.bat && !sys.chg) return TL(L"Na bateria agora: o tempo real volta quando ligar na tomada.");
-    if (fpsSeen < 1) return TL(L"Arraste uma janela por tr\u00E1s da barra para medir."); return TL(L"\u00DAltima medi\u00E7\u00E3o: ") + std::to_wstring((int)std::lround(fpsSeen)) + TL(L" quadros por segundo") + (watcher.viaGpu ? L"." : TL(L" (captura comum)."));
+    if (fpsSeen < 1) return TL(L"Arraste uma janela por tr\u00E1s da barra para medir."); return TL(L"\u00DAltima medi\u00E7\u00E3o: ") + std::to_wstring((int)std::lround(fpsSeen)) + TL(L" quadros por segundo") + (eyes[0].viaGpu ? L"." : TL(L" (captura comum)."));
 }
 static void moveFrame() {      // arrastar a propria janela do app prende o laco principal; o desenho segue por aqui
-    static float l = 0; float t = secs(), dt = std::min(t - l, .05f); l = t; dock.frame(t, dt); stat.frame(t, dt); if (dock.s.fed || stat.s.fed) { dock.s.fed = stat.s.fed = false; meter(t); }
+    static double l = 0; double t = secs(); float dt = std::min(t - l, .05); l = t; bool fed = false; each([&] { B->dock.frame(t, dt); B->stat.frame(t, dt); fed |= B->dock.s.fed || B->stat.s.fed; B->dock.s.fed = B->stat.s.fed = false; }, true); if (fed) meter(t);
 }
 // ---------------- estilo automatico ----------------
 static bool nightNow() {
@@ -608,14 +689,15 @@ static void setAuto(int m) {
     int was = (int)std::lround(cfg.aut); if (m == was) return; if (was == 1) { Cfg n; if (autoStyle(autoId(), n) && same(cfg, n, LOOK) && autoStyle(Ui::OWN, n)) { cfg.aut = 0; ui.swap(n, false); } }      // ao sair, volta o estilo da pessoa
     if (m == 1) { writeCfg(Ui::ini(), Ui::sec(Ui::OWN).c_str(), cfg, LOOK); ui.thumbs.erase(Ui::OWN); ui.thumbs.erase(Ui::OWN + 1000); cfg.aut = 1; autoTick(true); } cfg.aut = (float)m; if (m == 2) wallCheck(true); apply(false); commit(); if (ui.h) { ui.build(); ui.redraw(); }
 }
-static void openSound() { float x = stat.center - 159 * S; for (auto& i : stat.items) if (i.k == K_VOL) x = stat.restX(i); panel.bottom = stat.s.y + stat.s.g.sy - 9 * S; page = 1; mixer.iconPx = px(22); mixer.show(true); auto f = [x] { panel.show(QUICK, x, 318, [] { return page ? sound() : quick(); }); mixer.show(true); }; if (panel.vis) { panel.pend = f; panel.close(); } else f(); }
+static void openSound() { float x = B->stat.center - 159 * S; for (auto& i : B->stat.items) if (i.k == K_VOL) x = B->stat.restX(i); panel.bottom = topY(); page = 1; mixer.iconPx = px(22); mixer.show(true); auto f = [x, b = BI] { if (!scr[b].on || scr[b].asleep) return; Use u(b); panel.show(QUICK, x, 318, [] { return page ? sound() : quick(); }); mixer.show(true); }; if (panel.vis) { panel.pend = f; panel.close(); } else f(); }
 // ---------------- janelas ----------------
 void Peek::click(int mx, int my, bool mid) {
-    bool x; int i = at(mx, my, x); if (i < 0) return; if (i == n) { auto a = app; float ax = X.x; hide(); panel.bottom = dock.s.y + dock.s.g.sy - 9 * S; panel.show(-40, ax, 280, windowList(a, false)); return; }
+    bool x; int i = at(mx, my, x); if (i < 0) return; if (i == n) { auto a = app; float ax = X.x; hide(); panel.bottom = topY(); panel.show(-40, ax, 280, windowList(a, false)); return; }
     HWND h = wins[i]; if (x || mid) { PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0); refreshAt = now() + 250; return; } Apps::show(h); block = app; auto b = block; hide(); block = b;
 }
+static bool relayout = true, wallDirty = true; static double layoutAt = 0;
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    Surface* s = (Surface*)GetWindowLongPtrW(h, GWLP_USERDATA); Island* is = s == &dock.s ? &dock : s == &stat.s ? &stat : 0; bool pn = s == &panel.s, pk = s == &peek.s; int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
+    Surface* s = (Surface*)GetWindowLongPtrW(h, GWLP_USERDATA); Island* is = 0; bool pn = s == &panel.s, pk = s == &peek.s; int k = pn ? panel.mon : pk ? peek.mon : 0; if (s) for (int i = 0; i < MAXB; i++) for (Island* q : { &bars[i].dock, &bars[i].stat }) if (s == &q->s) { is = q; k = i; } Use u(k); int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
     switch (m) {
     case WM_MOUSEACTIVATE: if (is || pk) return MA_NOACTIVATE; break;
     case WM_SETCURSOR: SetCursor(LoadCursor(0, IDC_ARROW)); return 1;
@@ -624,16 +706,19 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: case WM_LBUTTONDBLCLK: if (is) { is->move(x, y); is->down = is->hot; is->aim(); } if (pn && panel.open && m != WM_MBUTTONDOWN && m != WM_RBUTTONDOWN) panel.down(x, y, false); return 0;
     case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: if (pk && peek.vis && m != WM_RBUTTONUP) peek.click(x, y, m == WM_MBUTTONUP); if (is) { int d = is->down, n = is->hot; is->down = -1; is->aim(); if (d == n) is->click(n, m == WM_RBUTTONUP, m == WM_MBUTTONUP); } if (pn) { if (m == WM_RBUTTONUP) { int i = panel.at(x, y); if (i >= 0 && panel.it[i].t == P_CELL) panel.down(x, y, true); } panel.up(); } return 0;
     case WM_CAPTURECHANGED: if (pn && panel.drag >= 0) { panel.drag = -1; panel.refresh(); } return 0;
-    case WM_MOUSEWHEEL: if (is == &stat) { POINT p{ x, y }; ScreenToClient(h, &p); stat.MX = stat.s.x + p.x; int i = stat.at(); if (i >= 0 && stat.items[i].k == K_VOL) { mon_.dv += GET_WHEEL_DELTA_WPARAM(w) > 0 ? 1 : -1; mon_.poke(); tip.now_(); } } return 0;
+    case WM_MOUSEWHEEL: if (pn && panel.open && panel.nav) { static int acc = 0; acc += GET_WHEEL_DELTA_WPARAM(w); if (std::abs(acc) >= 120) { panel.nav(acc > 0 ? -1 : 1); acc = 0; } return 0; } if (is == &B->stat) { POINT p{ x, y }; ScreenToClient(h, &p); B->stat.MX = B->stat.s.x + p.x; int i = B->stat.at(); if (i >= 0 && B->stat.items[i].k == K_VOL) { mon_.dv += GET_WHEEL_DELTA_WPARAM(w) > 0 ? 1 : -1; mon_.poke(); tip.now_(); } } return 0;
     case WM_ACTIVATE: if (pn && LOWORD(w) == WA_INACTIVE) { if (!panel.keep) panel.close(); } else if (pn) SetFocus(h); return 0;
-    case WM_KEYDOWN: if (pn && w == VK_ESCAPE) panel.dismiss(); return 0;
+    case WM_KEYDOWN: if (pn && w == VK_ESCAPE) panel.dismiss(); if (pn && panel.open && panel.nav) { if (w == VK_LEFT || w == VK_PRIOR) panel.nav(-1); if (w == VK_RIGHT || w == VK_NEXT) panel.nav(1); if (w == VK_HOME) calToday(); } return 0;
+    case WM_APP + 9: slowAt = 0; return 0;      // aviso da area reservada nos outros monitores
+    case WM_DPICHANGED: if (!s) { relayout = true; layoutAt = secs() + .4f; } return 0;
     case WM_CLOSE: return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
-static UINT msgHook, msgBar, msgShow; static bool relayout = true, wallDirty = true; static float layoutAt = 0;
+static UINT msgHook, msgBar, msgShow;
+static void setTexts(bool again);
 static LRESULT CALLBACK ctrlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (msgHook && m == msgHook) { int c = (int)w & 0x7FFF; if (c == 6 && (w & 0x8000)) { for (auto& a : apps.list) if (std::find(a->wins.begin(), a->wins.end(), (HWND)l) != a->wins.end() && (HWND)l != lastFg) a->flash = true; } if (!refreshAt) refreshAt = now() + (c == 6 ? 500 : 30); return 0; }     // titulo mudando sem parar: no maximo 2 por segundo
+    if (msgHook && m == msgHook) { int c = (int)w & 0x7FFF; if (c == 6 && (w & 0x8000)) { for (auto& a : apps.list) if (std::find(a->wins.begin(), a->wins.end(), (HWND)l) != a->wins.end() && (HWND)l != lastFg) a->flash = true; } if (c == 1 && !testing) { tray.front(); frontAt = now() + 250; if (!chaseAt) chaseAt = now() + 6000; } if (!refreshAt) refreshAt = now() + (c == 6 ? 500 : 30); return 0; }     // titulo mudando sem parar: no maximo 2 por segundo
     if (msgBar && m == msgBar) { hideReal(); ownIcon(true); return 0; }
     if (msgShow && m == msgShow) { openUi(); return 0; }
     switch (m) {
@@ -641,20 +726,20 @@ static LRESULT CALLBACK ctrlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP + 4: if (l == WM_LBUTTONUP || l == WM_RBUTTONUP) PostMessageW(h, WM_APP + 5, 0, 0); return 0;
     case WM_APP + 5: if (mode != SLEEP) trayMenu(); return 0;
     case WM_APP + 1: if (panel.drag < 0) { sys = mon_.get(); syncStat(); rtSync(); if (panel.key == QUICK) panel.refresh(); } return 0;
-    case WM_APP + 7: { std::unique_ptr<IconDone> d((IconDone*)l); d->a->src = std::move(d->src); d->a->lv = iconLevels(d->a->src, apps.iconPx, apps.zoom); if (!d->name.empty()) d->a->name = d->name; syncApps(); } return 0;
+    case WM_APP + 7: { std::unique_ptr<IconDone> d((IconDone*)l); d->a->src = std::move(d->src); d->a->cut.clear(); if (!d->name.empty()) d->a->name = d->name; syncApps(); } return 0;
     case WM_APP + 12: posted = false; if (inMove && mode != SLEEP) moveFrame(); return 0;
     case WM_APP + 11: wtint.c = (COLORREF)w; wtint.ok = true; WritePrivateProfileStringW(L"papel", L"cor", std::to_wstring((int)w).c_str(), iniPath().c_str()); if (cfg.aut > 1.5f) { apply(false); if (ui.h) ui.redraw(); } return 0;
     case WM_APP + 8: case WM_APP + 6: case WM_APP + 10: if (panel.key == QUICK) panel.refresh(); return 0;
     case WM_DISPLAYCHANGE: case WM_DPICHANGED: relayout = true; layoutAt = secs() + .4f; slowAt = 0; return 0;     // espera assentar: jogos trocam a resolucao ao abrir
     case WM_POWERBROADCAST: mon_.poke(); return TRUE;
     case WM_APP + 9: if (w == ABN_FULLSCREENAPP) slowAt = 0; return 0;
-    case WM_SETTINGCHANGE: if (w == SPI_SETDESKWALLPAPER) { wallDirty = true; wallCheck(false); } if (l && !wcscmp((LPCWSTR)l, L"ImmersiveColorSet")) slowAt = 0; if (w == SPI_SETFONTSMOOTHING || w == SPI_SETFONTSMOOTHINGTYPE || w == SPI_SETFONTSMOOTHINGCONTRAST) { TX.setup(S); syncStat(); } if (l && !wcscmp((LPCWSTR)l, L"intl")) syncStat(); return 0;
+    case WM_SETTINGCHANGE: if (w == SPI_SETDESKWALLPAPER) { wallDirty = true; wallCheck(false); } if (l && !wcscmp((LPCWSTR)l, L"ImmersiveColorSet")) slowAt = 0; if (w == SPI_SETFONTSMOOTHING || w == SPI_SETFONTSMOOTHINGTYPE || w == SPI_SETFONTSMOOTHINGCONTRAST) { setTexts(true); syncStat(); } if (l && !wcscmp((LPCWSTR)l, L"intl")) syncStat(); return 0;
     case WM_ENDSESSION: if (w) { saveCfg(); restoreBar(); } return 0; case WM_CLOSE: quitting = true; return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
-static bool covers(HWND f, bool primary) {     // janela sem moldura ocupando o monitor inteiro
-    if (!f || !IsWindowVisible(f) || IsIconic(f)) return false; RECT r; GetWindowRect(f, &r); HMONITOR m = primary ? MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY) : MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST); MONITORINFO i{ sizeof i }; GetMonitorInfoW(m, &i);
+static bool covers(HWND f, HMONITOR m) {     // janela sem moldura ocupando o monitor inteiro
+    if (!f || !IsWindowVisible(f) || IsIconic(f)) return false; RECT r; GetWindowRect(f, &r); MONITORINFO i{ sizeof i }; if (!GetMonitorInfoW(m, &i)) return false;
     if (IsZoomed(f) && (GetWindowLongW(f, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false; int cl = 0; DwmGetWindowAttribute(f, 14, &cl, sizeof cl); if (cl) return false;
     return r.left <= i.rcMonitor.left && r.top <= i.rcMonitor.top && r.right >= i.rcMonitor.right && r.bottom >= i.rcMonitor.bottom;
 }
@@ -666,33 +751,66 @@ static bool isGame(HWND f) {      // jogos que o proprio Windows reconheceu (Gam
     auto it = known.find(e); if (it != known.end()) return it->second; bool g = std::find(list.begin(), list.end(), e) != list.end(); for (auto p : { L"\\steamapps\\common\\", L"\\epic games\\", L"\\riot games\\", L"\\xboxgames\\", L"\\gog galaxy\\games\\" }) if (e.find(p) != wstring::npos && e.find(L"launcher") == wstring::npos && e.find(L"riot client") == wstring::npos) g = true;
     return known[e] = g;
 }
+static bool want[MAXB];      // telas que devem dormir: tem algo em tela cheia nelas
 static Mode detect() {
-    HWND f = GetForegroundWindow(); DWORD p = 0; if (f) GetWindowThreadProcessId(f, &p); if (p == GetCurrentProcessId()) return f != uiWnd ? mode.load() : cfg.lite > .5f ? LIGHT : NORMAL; wstring c = f ? winClass(f) : L""; bool shell = !f;
-    for (auto n : { L"Progman", L"WorkerW", L"XamlExplorerHostIslandWindow", L"MultitaskingViewFrame", L"ForegroundStaging", L"Windows.UI.Core.CoreWindow", L"Shell_TrayWnd", L"#32769" }) if (c == n) shell = true;
-    if (!shell && covers(f, true)) { gameWnd = f; return SLEEP; }
-    // foco em outro monitor (Discord, navegador) com o jogo ainda na tela principal: continua dormindo
-    if (!shell && gameWnd && gameWnd != f && covers(gameWnd, true) && MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST) != MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY)) return SLEEP;
-    if (gameWnd && !IsWindow(gameWnd)) gameWnd = 0; if (cfg.lite > .5f) return LIGHT; if (shell) return NORMAL; return covers(f, false) || isGame(f) ? LIGHT : NORMAL;
+    HWND f = GetForegroundWindow(); DWORD p = 0; if (f) GetWindowThreadProcessId(f, &p); bool own = p == GetCurrentProcessId(), tool = own && f != uiWnd; wstring c = f ? winClass(f) : L""; bool shell = !f;
+    for (auto n : { L"Progman", L"WorkerW", L"XamlExplorerHostIslandWindow", L"MultitaskingViewFrame", L"ForegroundStaging", L"Windows.UI.Core.CoreWindow", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"#32769" }) if (c == n) shell = true;
+    POINT q{}; GetCursorPos(&q); HMONITOR at = shell ? MonitorFromPoint(q, MONITOR_DEFAULTTONEAREST) : MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST); bool any = false, all = true;
+    for (int i = 0; i < MAXB; i++) {
+        Scr& z = scr[i]; want[i] = false; if (!z.on) continue; if (z.game && !IsWindow(z.game)) z.game = 0;
+        if (tool) want[i] = z.asleep;      // painel do proprio app: nada muda
+        else if (!own && !shell && covers(f, z.hm)) { z.game = f; want[i] = true; }
+        else want[i] = z.game && z.game != f && at != z.hm && covers(z.game, z.hm);      // foco em outro monitor (Discord, navegador) com o jogo ainda nesta tela: continua dormindo
+        any |= want[i]; all &= want[i];
+    }
+    if (all) return SLEEP; if (tool) return mode == SLEEP ? LIGHT : mode.load(); if (any || cfg.lite > .5f) return LIGHT; if (shell || own) return NORMAL; return covers(f, at) || isGame(f) ? LIGHT : NORMAL;
+}
+// ---------------- telas ----------------
+static float scaleOf(HMONITOR m) {
+    static auto f = (HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*))(void*)GetProcAddress(LoadLibraryExW(L"shcore.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32), "GetDpiForMonitor"); UINT x = 0, y = 0; if (!f || FAILED(f(m, 0, &x, &y)) || !x) x = GetDpiForWindow(ctrl); float s = std::max(x, 96u) / 96.f;
+    if (const wchar_t* e = _wgetenv(L"ILHAS_ESCALA")) { s = (float)_wtof(e); const wchar_t* c = wcschr(e, L';'); if (c && m != MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY)) s = (float)_wtof(c + 1); } return s;
+}
+static void setTexts(bool again) {      // telas com a mesma nitidez dividem o mesmo motor de texto
+    for (int i = 0; i < MAXB; i++) { Scr& q = scr[i]; if (!q.on) continue; auto kind = [](const Scr& a) { return (a.S < 1.45f) * 2 + a.tall; }; TextEngine* t = &texts[i]; for (int j = 0; j < i; j++) if (scr[j].on && kind(scr[j]) == kind(q)) { t = scr[j].tx; break; } bool nw = t == &texts[i] && (again || q.tx != t || !t->f || t->snap != (q.S < 1.45f) || t->tall != q.tall); q.tx = t; if (nw) t->setup(q.S, q.hm, q.tall); }
+    Use::set(BI);
+}
+static void closeBar(int i) {
+    Scr& q = scr[i]; if (!q.on) return; if (panel.mon == i) { panel.kill(); panel.mon = 0; } if (tip.mon == i) { tip.kill(); tip.mon = 0; } if (peek.mon == i) { peek.kill(); peek.mon = 0; }
+    for (Island* d : { &bars[i].dock, &bars[i].stat }) { d->s.release(); if (d->s.h) DestroyWindow(d->s.h); } eyes[i].bar.stop(); if (q.reg) { APPBARDATA b{}; b.cbSize = sizeof b; b.hWnd = q.aux; SHAppBarMessage(ABM_REMOVE, &b); } if (i && q.aux) DestroyWindow(q.aux); bars[i] = Bar(); walls[i] = Wall(); q = Scr(); eyes[i].poke();
+}
+static bool openBar(int i, HMONITOR m, const MONITORINFOEXW& mi) {      // true se a tela mudou de lugar, de tamanho ou de escala
+    Scr& q = scr[i]; DEVMODEW dm{}; dm.dmSize = sizeof dm; int hz = EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1 ? std::clamp((int)dm.dmDisplayFrequency, 30, 500) : 60; float s = scaleOf(m); q.hz = hz; q.hm = m; eyes[i].hm = m; eyes[i].hz = hz; RECT r = mi.rcMonitor;
+    if (q.on && q.asleep) { q.late = true; return false; } if (q.on && q.S == s && EqualRect(&r, &q.mon)) return false;      // o jogo trocou a resolucao e ja voltou: nada a refazer
+    bool nw = !q.on; q.on = true; q.S = s; q.mon = r; q.tall = r.bottom - r.top > r.right - r.left; eyes[i].moved = true; walls[i].stale = true; if (nw) q.aux = i ? CreateWindowExW(WS_EX_TOOLWINDOW, L"IlhasVidro", L"", WS_POPUP, r.left, r.top, 1, 1, 0, 0, HI, 0) : ctrl; SetWindowPos(q.aux, 0, r.left, r.top, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER); setTexts(false); Use u(i);
+    Bar& b = bars[i]; if (nw) { b.dock.s.feed = b.stat.s.feed = &eyes[i].bar; b.dock.off = i && cfg.mons > 2.5f; b.stat.off = i && cfg.mons > 1.5f && cfg.mons < 2.5f; b.stat.sysIsle = true; b.stat.s.seg = 1; if (!b.dock.off) b.dock.s.create(WS_EX_NOACTIVATE); if (!b.stat.off) b.stat.s.create(WS_EX_NOACTIVATE); }
+    if (testing) loadWall(); if (panel.mon == i) panel.close(); if (peek.mon == i) peek.kill(); b.dock.items.clear(); b.stat.items.clear(); b.dock.width.set(0); b.stat.width.set(0); b.dock.s.g.W = b.stat.s.g.W = 0; q.last.clear(); return true;
 }
 static bool doLayout() {
-    MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi); RECT om = MON; MON = mi.rcMonitor; { HDC d = GetDC(0); int f = GetDeviceCaps(d, VREFRESH); ReleaseDC(0, d); hertz = f > 1 ? std::clamp(f, 30, 500) : 60; } SetWindowPos(ctrl, 0, MON.left, MON.top, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER); float o = S; S = std::max(GetDpiForWindow(ctrl), 96u) / 96.f; if (const wchar_t* e = _wgetenv(L"ILHAS_ESCALA")) S = (float)_wtof(e);
-    if (o == S && EqualRect(&om, &MON) && !dock.items.empty()) return false;        // o jogo trocou a resolucao e ja voltou: nada a refazer
-    TX.setup(S); apps.iconPx = px(cfg.icon); apps.zoom = cfg.zoom; tray.px = px(20); if (o != S && !apps.list.empty()) { if (apps.need() > apps.srcPx) apps.sharpen(); else for (auto& a : apps.list) a->lv = iconLevels(a->src, apps.iconPx, apps.zoom); } if (o != S) for (auto& i : tray.icons) if (i.s.ok()) i.s = resample(i.s.px.data(), i.s.w, i.s.h, tray.px);
-    peek.kill(); dock.items.clear(); stat.items.clear(); dock.width.set(0); stat.width.set(0); dock.s.g.W = stat.s.g.W = 0; panel.close(); reserve(); syncStat(); syncApps(); return true;
+    struct Found { HMONITOR m; MONITORINFOEXW i; }; vector<Found> v; EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, RECT*, LPARAM l) -> BOOL { Found f; f.m = m; f.i.cbSize = sizeof f.i; if (GetMonitorInfoW(m, (MONITORINFO*)&f.i)) ((vector<Found>*)l)->push_back(f); return TRUE; }, (LPARAM)&v); if (v.empty()) return false;
+    std::sort(v.begin(), v.end(), [](const Found& a, const Found& b) { auto k = [](const Found& f) { return std::make_tuple(!(f.i.dwFlags & MONITORINFOF_PRIMARY), f.i.rcMonitor.left, f.i.rcMonitor.top); }; return k(a) < k(b); }); found = (int)v.size(); int n = cfg.mons > .5f ? std::min(found, (int)MAXB) : 1; bool ch = false; float o = maxScale();
+    for (int i = MAXB - 1; i >= n; i--) if (scr[i].on) { closeBar(i); ch = true; } for (int i = 0; i < n; i++) ch |= openBar(i, v[i].m, v[i].i); Use::set(0); hertz = 0; for (auto& q : scr) if (q.on) hertz = std::max(hertz, q.hz); rtSync(); if (!ch) return false;
+    apps.iconPx = iconMax(); apps.zoom = cfg.zoom; if (o != maxScale() || !tray.px) { tray.px = (int)std::lround(20 * maxScale()); for (auto& i : tray.icons) if (i.s.ok()) i.s = resample(i.s.px.data(), i.s.w, i.s.h, tray.px); } if (!apps.list.empty() && apps.need() > apps.srcPx) apps.sharpen(); apps.recut();
+    reserve(); syncStat(); syncApps(); if (ui.h) { ui.build(); ui.redraw(); } return true;
+}
+static void setMons(int m) {      // muda na hora: fecha as ilhas dos outros monitores e abre de novo do jeito escolhido
+    if (m == (int)cfg.mons) return; cfg.mons = (float)m; for (int i = 1; i < MAXB; i++) closeBar(i); doLayout(); syncApps(); hideReal(); slowAt = 0; saveCfg();
 }
 static bool* calmReset = 0;
+static void sleepBar(int i, bool on) {      // jogo em tela cheia neste monitor: as ilhas dele somem e devolvem a memoria; as dos outros continuam
+    Scr& q = scr[i]; if (!q.on || q.asleep == on) return; Use u(i); q.asleep = on; if (!on) { if (q.late) { q.late = false; relayout = true; layoutAt = secs() + .1f; } B->dock.dirty = B->stat.dirty = true; if (!relayout) { syncStatHere(); syncAppsHere(); } return; }
+    q.shown = false; if (panel.mon == i) panel.kill(); if (tip.mon == i) tip.kill(); if (peek.mon == i) peek.kill(); for (Island* d : { &B->dock, &B->stat }) { d->inside = false; d->hot = d->down = -1; d->aim(); if (d->s.h) ShowWindow(d->s.h, SW_HIDE); d->s.release(); } eyes[i].bar.stop();
+}
 static void setMode(Mode m) {
-    if (m == mode) return; Mode o = mode; mode = m;
-    if (m == SLEEP) {
-        bt.show(false); mixer.show(false); peek.kill();
-        panel.open = panel.vis = false; panel.pend = nullptr; panel.A.set(0); tip.on = tip.vis = false; tip.A.set(0); dock.inside = stat.inside = false; dock.hot = stat.hot = dock.down = stat.down = -1; dock.aim(); stat.aim(); for (Surface* s : { &dock.s, &stat.s, &tip.s, &panel.s }) { ShowWindow(s->h, SW_HIDE); s->release(); s->feed->stop(); }
-        mon_.pause(true); efficiency(true); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
-    } else if (o == SLEEP) { efficiency(false); if (calmReset) *calmReset = false; mon_.pause(false); if (!relayout) { syncStat(); apps.refresh(); syncApps(); } }
-    boost();
+    for (int i = 0; i < MAXB; i++) if (want[i]) sleepBar(i, true);
+    if (m != mode) {
+        Mode o = mode; mode = m; if (m == SLEEP) { bt.show(false); mixer.show(false); mon_.pause(true); efficiency(true); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); }
+        else if (o == SLEEP) { efficiency(false); if (calmReset) *calmReset = false; mon_.pause(false); if (!relayout) apps.refresh(); }
+    } else { bool same = true; for (int i = 0; i < MAXB; i++) same &= !scr[i].on || scr[i].asleep == want[i]; if (same) return; }
+    for (int i = 0; i < MAXB; i++) if (!want[i]) sleepBar(i, false); boost();
 }
 static int watchdog(DWORD pid) {   // processo vigia: se o app for encerrado a forca, devolve a barra do Windows
     HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid); if (p) { WaitForSingleObject(p, INFINITE); CloseHandle(p); }
-    for (int i = 0, ok = 0; i < 24 && ok < 6; i++) { if (FindWindowW(L"IlhasControle", 0)) return 0; HWND r = Tray::real(); if (r && IsWindowVisible(r)) ok++; else { ok = 0; restoreBar(); } Sleep(250); }     // confirma que ela voltou e ficou; para se outro Ilhas ja abriu
+    for (int i = 0, ok = 0; i < 24 && ok < 6; i++) { if (FindWindowW(L"IlhasControle", 0)) return 0; HWND r = Tray::real(); bool up = r && IsWindowVisible(r); for (HWND h : windowsSide()) up &= (bool)IsWindowVisible(h); if (up) ok++; else { ok = 0; restoreBar(); } Sleep(250); }     // confirma que ela voltou e ficou; para se outro Ilhas ja abriu
     return 0;
 }
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
@@ -707,52 +825,55 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     CoInitializeEx(0, COINIT_APARTMENTTHREADED); Gdiplus::GdiplusStartupInput gi; Gdiplus::GdiplusStartup(&gdip, &gi, 0); loadCfg(); if (!testing) fixAutostart();
     WNDCLASSW a{}; a.lpfnWndProc = ctrlProc; a.hInstance = hi; a.lpszClassName = L"IlhasControle"; RegisterClassW(&a); a.lpfnWndProc = wndProc; a.lpszClassName = L"IlhasVidro"; RegisterClassW(&a);
     ctrl = CreateWindowExW(WS_EX_TOOLWINDOW, L"IlhasControle", APP, WS_POPUP, 0, 0, 1, 1, 0, 0, hi, 0); apps.mine = ctrl;
-    { MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi); MON = mi.rcMonitor; } live = testing ? _wtoi(te) >= 2 : captureTest(); dock.s.feed = stat.s.feed = &watcher.bar; tip.s.feed = &watcher.note; panel.s.feed = &watcher.pane; peek.s.feed = &watcher.view; a.lpfnWndProc = thumbProc; a.lpszClassName = L"IlhasPrevia"; RegisterClassW(&a);
-    dock.s.create(WS_EX_NOACTIVATE); stat.s.create(WS_EX_NOACTIVATE); stat.sysIsle = true; stat.s.seg = 1; tip.s.create(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT); panel.s.create(0); peek.s.create(WS_EX_NOACTIVATE); panel.A.k = 210; panel.A.c = 25;
+    { MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi); MON = scr[0].mon = mi.rcMonitor; } live = testing ? _wtoi(te) >= 2 : captureTest(); tip.s.feed = &eyes[0].note; panel.s.feed = &eyes[0].pane; peek.s.feed = &eyes[0].view; a.lpfnWndProc = thumbProc; a.lpszClassName = L"IlhasPrevia"; RegisterClassW(&a);
+    tip.s.create(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT); panel.s.create(0); peek.s.create(WS_EX_NOACTIVATE); panel.A.k = 210; panel.A.c = 25;
     if (!testing) { wchar_t e[MAX_PATH]; GetModuleFileNameW(0, e, MAX_PATH); wstring c = L"\"" + wstring(e) + L"\" --vigia " + std::to_wstring(GetCurrentProcessId()); STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; if (CreateProcessW(0, &c[0], 0, 0, FALSE, 0, 0, 0, &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); } }
-    lastFg = GetForegroundWindow(); doLayout(); relayout = false; apps.srcPx = apps.need(); apps.setPins(); wallDirty = false; if (testing) loadWall(); syncApps();
+    lastFg = GetForegroundWindow(); doLayout(); relayout = false; apps.srcPx = apps.need(); apps.setPins(); wallDirty = false; syncApps();
     realBar = Tray::real(); tray.changed = [] { if (panel.open && panel.make && panel.key == K_CHEV * 100000) { size_t c = std::max<size_t>(tray.visible().size(), 1); panel.width = tray.visible().empty() ? 200 : 14 + 42.f * std::min<size_t>(c, 5) + 2; panel.refresh(); } }; tray.start(hi);
     msgHook = RegisterWindowMessageW(L"SHELLHOOK"); msgBar = RegisterWindowMessageW(L"TaskbarCreated"); RegisterShellHookWindow(ctrl); hideReal(); ownIcon(true); mon_.start(ctrl, WM_APP + 1); bright.to = ctrl; bright.msg = WM_APP + 6; bt.to = ctrl; bt.msg = WM_APP + 8; mixer.to = ctrl; mixer.msg = WM_APP + 10; if (testing) { mixer.alive = true; auto o = [](const wchar_t* n, const wchar_t* k, int g, bool c) { AudioOut q; q.id = n; q.name = n; q.maker = k; q.kind = g; q.cur = c; mixer.st.outs.push_back(q); }; o(L"Alto-falantes", L"Realtek Audio", G_SPEAKER, true); o(L"Fones de ouvido", L"Fone Bluetooth", G_HEAD, false); o(L"TV", L"NVIDIA High Definition Audio", G_ETH, false); auto a = [](const wchar_t* n, const wchar_t* e, float v) { AppVol q; q.key = q.name = n; q.vol = v; App t; t.exe = e; Apps x; x.iconPx = x.srcPx = px(22); x.zoom = 1; x.loadIcon(t, 0); q.icon = t.src; mixer.st.apps.push_back(q); }; a(L"Navegador", L"C:\\windows\\system32\\winecfg.exe", .8f); a(L"Jogo", L"C:\\windows\\system32\\winemine.exe", .45f); AppVol z; z.key = L"sistema"; z.name = TL(L"Sons do sistema"); z.vol = 1; mixer.st.apps.push_back(z); } if (testing) { bright.pct = 65; bt.alive = true; bt.st.radio = 1; auto d = [](const wchar_t* n, int k, bool on, bool au, int b) { BtDev q; q.name = n; q.kind = k; q.on = on; q.audio = au; q.bat = b; q.box.Data1 = k + 1; bt.st.devs.push_back(q); }; d(L"Fone de ouvido", G_HEAD, true, true, 80); d(L"Mouse sem fio", G_MOUSE, true, false, 15); d(L"Controle", G_PAD, false, false, -1); d(L"Caixa de som da sala", G_SPEAKER, false, true, -1); d(L"Teclado", G_KEY, false, false, -1); } else { bright.refresh(); bt.wake(); }
     HKEY tk = 0; HANDLE ev = CreateEventW(0, TRUE, FALSE, 0); auto watch = [&] { if (tk) RegNotifyChangeKeyValue(tk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, ev, TRUE); }; RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", 0, KEY_NOTIFY, &tk); watch();
     vector<HWINEVENTHOOK> hooks; for (auto e : { EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND }) hooks.push_back(SetWinEventHook(e, e, 0, onEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
-    ShowWindow(dock.s.h, SW_SHOWNOACTIVATE); ShowWindow(stat.s.h, SW_SHOWNOACTIVATE); bool shown = true;
-    if (!quiet) openUi(); bool wasOpen = false, calm = false; float lastAct = secs(), trimAt = secs() + 12; calmReset = &calm;
-    float last = secs(); ULONGLONG pinAt = 0, fullAt = 0; int lastMin = -1; MSG m;
+    if (!quiet) openUi(); bool wasOpen = false, calm = false; double lastAct = secs(), trimAt = secs() + 12; calmReset = &calm;
+    double last = secs(); ULONGLONG pinAt = 0, fullAt = 0; int lastMin = -1; MSG m;
     while (!quitting) {
         while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) quitting = true; TranslateMessage(&m); DispatchMessageW(&m); } if (quitting) break;
-        float t = secs(), dt = std::min(t - last, .05f); last = t; ULONGLONG n = now(); wakeT = t + 30;
+        double t = secs(); float dt = std::min(t - last, .05); last = t; ULONGLONG n = now(); wakeT = t + 30;
         if (t >= slowAt) {      // rede de seguranca; no dia a dia quem acorda o app sao os avisos do Windows
             HWND f = GetForegroundWindow(); DWORD p = 0; if (f) GetWindowThreadProcessId(f, &p); if (f != lastFg && (p != GetCurrentProcessId() || f == uiWnd)) { lastFg = f; if (!refreshAt) refreshAt = n; }
             setMode(detect()); rtSync(); slowAt = t + (mode == SLEEP ? 4.f : 2.5f); hideReal();
+            if (!testing && mode != SLEEP) { static int k = 0; static const float at[] = { 4, 10, 20, 40, 75, 120, 240 }; bool go = chaseAt && n >= chaseAt; if (k < 7 && t >= at[k]) { while (k < 7 && t >= at[k]) k++; go = true; } if (go) { chaseAt = 0; tray.chase(); } }      // ao ligar o PC os outros programas vao abrindo aos poucos
             if (mode != SLEEP) {
-                autoTick(false); static float wallT = 0; if (cfg.aut > 1.5f && t >= wallT) { wallT = t + 20; wallCheck(false); }
-                if (!shown || !panel.vis) { static HWND topFg = 0; if (!shown || topFg != lastFg) for (HWND h : { dock.s.h, stat.s.h }) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); topFg = lastFg; }
-                SYSTEMTIME st; GetLocalTime(&st); if (st.wMinute != lastMin) { lastMin = st.wMinute; syncStat(); }
+                for (int i = 0; i < MAXB; i++) if (scr[i].on && !relayout && scaleOf(scr[i].hm) != scr[i].S && !scr[i].asleep) { relayout = true; layoutAt = t + .4f; }      // escala mudada so em um dos monitores
+                autoTick(false); static double wallT = 0; if (cfg.aut > 1.5f && t >= wallT) { wallT = t + 20; wallCheck(false); }
+                { static HWND topFg = 0; bool ch = topFg != lastFg; if (!panel.vis) topFg = lastFg; each([&] { if (!scr[BI].shown || (ch && !panel.vis)) for (HWND h : { B->dock.s.h, B->stat.s.h }) if (h) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); }, true); }
+                SYSTEMTIME st; GetLocalTime(&st); if (st.wMinute != lastMin) { lastMin = st.wMinute; syncStat(); if (panel.key == CALEND) panel.refresh(); }
             }
         }
         wakeAt(slowAt);
-        if (mode == SLEEP) { shown = false; refreshAt = 0; MsgWaitForMultipleObjectsEx(0, 0, (DWORD)std::max(1.f, (wakeT - secs()) * 1000), QS_ALLINPUT, MWMO_INPUTAVAILABLE); continue; }     // jogando: so espera o jogo sair da tela
-        if (relayout) { if (t >= layoutAt) { relayout = false; if (doLayout()) wallStale = true; else { reserve(); syncStat(); apps.refresh(); syncApps(); } } else wakeAt(layoutAt); } if (wallDirty) { wallDirty = false; wallStale = true; dock.s.g.W = stat.s.g.W = 0; }
+        if (mode == SLEEP) { refreshAt = 0; frontAt = 0; MsgWaitForMultipleObjectsEx(0, 0, (DWORD)std::max(1., (wakeT - secs()) * 1000), QS_ALLINPUT, MWMO_INPUTAVAILABLE); continue; }     // jogando: so espera o jogo sair da tela
+        if (relayout) { if (t >= layoutAt) { relayout = false; if (!doLayout()) { reserve(); syncStat(); apps.refresh(); syncApps(); } } else wakeAt(layoutAt); } if (wallDirty) { wallDirty = false; staleWalls(); each([] { B->dock.s.g.W = B->stat.s.g.W = 0; B->dock.dirty = B->stat.dirty = true; }); }
+        if (frontAt && n >= frontAt) { frontAt = 0; tray.front(); }
         if ((refreshAt && n >= refreshAt) || n >= fullAt) { refreshAt = 0; fullAt = n + 12000; HWND f = GetForegroundWindow(); DWORD p = 0; if (f) GetWindowThreadProcessId(f, &p); if (p != GetCurrentProcessId() || f == uiWnd) lastFg = f; apps.refresh(); syncIfChanged(); }
         if (WaitForSingleObject(ev, 0) == WAIT_OBJECT_0) { ResetEvent(ev); watch(); pinAt = n + 700; } if (pinAt && n >= pinAt) { pinAt = 0; apps.setPins(); syncApps(); }
         if (panel.open && (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) {   // clique fora fecha o painel mesmo se ele nao tiver o foco
-            POINT p; GetCursorPos(&p); HWND w = WindowFromPoint(p); if (w != panel.s.h && w != dock.s.h && w != stat.s.h && panel.drag < 0) panel.close();
+            POINT p; GetCursorPos(&p); HWND w = WindowFromPoint(p); bool isle = false; each([&] { isle |= w == B->dock.s.h || w == B->stat.s.h; }); if (w != panel.s.h && !isle && panel.drag < 0) panel.close();
         }
         if (panel.open && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) panel.dismiss();
-        if (demoT > t) { dock.show(true); wakeAt(demoT); } else if (dock.demo) dock.show(false); if (panel.open != wasOpen) { wasOpen = panel.open; if (panel.open) peek.hide(); if (!panel.open || panel.key != QUICK) { bt.show(false); mixer.show(false); } dock.aim(); stat.aim(); dock.dirty = stat.dirty = true; }
+        each([&] { if (demoT > t) { B->dock.show(true); wakeAt(demoT); } else if (B->dock.demo) B->dock.show(false); }, true); if (panel.open != wasOpen) { wasOpen = panel.open; if (panel.open) peek.hide(); if (!panel.open || panel.key != QUICK) { bt.show(false); mixer.show(false); } each([] { B->dock.aim(); B->stat.aim(); B->dock.dirty = B->stat.dirty = true; }, true); }
         if (ui.h && ui.statusT > 0) { if (t > ui.statusT) { ui.statusT = 0; ui.redraw(); } else wakeAt(ui.statusT + .02f); }
-        if (statInk != (stat.s.dark.t > .5f)) syncStat(); if (btWait && panel.open && panel.key == QUICK) { if (t >= btAt) { btAt = t + 1.5f; panel.refresh(); } wakeAt(btAt); }
+        each([] { if (scr[BI].ink != (B->stat.s.dark.t > .5f)) syncStatHere(); }, true); if (btWait && panel.open && panel.key == QUICK) { if (t >= btAt) { btAt = t + 1.5f; panel.refresh(); } wakeAt(btAt); }
         if (brightAt > 0) { if (t >= brightAt) { brightAt = 0; if (!testing) bright.refresh(); } else wakeAt(brightAt); }
-        panel.frame(t, dt); dock.frame(t, dt); stat.frame(t, dt); tip.frame(t, dt); peek.frame(t, dt);
-        if (dock.s.fed || stat.s.fed) { dock.s.fed = stat.s.fed = false; meter(t); if (rtGo) lastAct = t; } if (rtGo && moving.load()) lastAct = t; if (calm && t - lastAct < 1) { calm = false; efficiency(false); }      // em tempo real nao fica nos nucleos economicos
-        if (!shown) { shown = true; for (HWND h : { dock.s.h, stat.s.h }) ShowWindow(h, SW_SHOWNOACTIVATE); }      // volta ja desenhada, sem piscar
-        bool act = dock.busy() | stat.busy() | tip.busy() | panel.busy() | peek.busy(); if (panel.open) wakeAt(t + .1f); auto until = [&](ULONGLONG a) { if (a) wakeAt(t + (a > n ? (float)(a - n) / 1000 : 0)); }; until(refreshAt); until(pinAt); until(fullAt);
-        if (act) { if (calm) { calm = false; efficiency(false); } lastAct = t; pace(t); }
+        int hz = 0; bool act = false, fed = false; auto count = [&](bool busy, int i) { if (busy) { act = true; hz = std::max(hz, scr[i].hz); } };
+        { Use u(panel.mon); panel.frame(t, dt); } each([&] { B->dock.frame(t, dt); B->stat.frame(t, dt); fed |= B->dock.s.fed || B->stat.s.fed; B->dock.s.fed = B->stat.s.fed = false; }, true); { Use u(tip.mon); tip.frame(t, dt); } { Use u(peek.mon); peek.frame(t, dt); }
+        if (fed) { meter(t); if (rtGo) lastAct = t; } if (rtGo && moving.load()) lastAct = t; if (calm && t - lastAct < 1) { calm = false; efficiency(false); }      // em tempo real nao fica nos nucleos economicos
+        each([] { if (scr[BI].shown) return; scr[BI].shown = true; for (HWND h : { B->dock.s.h, B->stat.s.h }) if (h) ShowWindow(h, SW_SHOWNOACTIVATE); }, true);      // aparece ja desenhada, sem piscar
+        each([&] { count(B->dock.busy() | B->stat.busy(), BI); }, true); count(tip.busy(), tip.mon); count(panel.busy(), panel.mon); count(peek.busy(), peek.mon); if (panel.open) wakeAt(t + .1f); auto until = [&](ULONGLONG a) { if (a) wakeAt(t + (a > n ? (float)(a - n) / 1000 : 0)); }; until(refreshAt); until(pinAt); until(fullAt); until(frontAt);
+        if (act) { if (calm) { calm = false; efficiency(false); } lastAct = t; pace(t, hz); }
         else {
             if (!calm) { if (t - lastAct > 2) { calm = true; efficiency(true); } else wakeAt(lastAct + 2.05f); }      // sem nada se mexendo, passa para os nucleos economicos
             if (trimAt > 0) { if (t >= trimAt && !ui.h) { trimAt = 0; SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); } else if (!ui.h) wakeAt(trimAt); }     // devolve a memoria usada so para abrir
             float w = wakeT - secs(); SYSTEMTIME st; GetLocalTime(&st); w = std::min(w, 60.02f - st.wSecond - st.wMilliseconds / 1000.f); if (w <= 60.02f && st.wMinute != lastMin) { slowAt = 0; w = 0; } if (w > 0) MsgWaitForMultipleObjectsEx(1, &ev, (DWORD)std::max(1.f, w * 1000), QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
     }
-    for (auto h : hooks) if (h) UnhookWinEvent(h); if (showHook) UnhookWinEvent(showHook);
-    ShowWindow(dock.s.h, SW_HIDE); ShowWindow(stat.s.h, SW_HIDE); ownIcon(false); DeregisterShellHookWindow(ctrl); mon_.stop(); if (barReg) { APPBARDATA b{}; b.cbSize = sizeof b; b.hWnd = ctrl; SHAppBarMessage(ABM_REMOVE, &b); } tray.stop(); if (!testing) restoreBar(); saveCfg(); CloseHandle(mx); ExitProcess(0);
+    for (auto h : hooks) if (h) UnhookWinEvent(h); for (auto h : showHooks) if (h) UnhookWinEvent(h);
+    each([] { ShowWindow(B->dock.s.h, SW_HIDE); ShowWindow(B->stat.s.h, SW_HIDE); }); ownIcon(false); DeregisterShellHookWindow(ctrl); mon_.stop(); for (auto& q : scr) if (q.reg) { APPBARDATA b{}; b.cbSize = sizeof b; b.hWnd = q.aux; SHAppBarMessage(ABM_REMOVE, &b); } tray.stop(); if (!testing) restoreBar(); saveCfg(); CloseHandle(mx); ExitProcess(0);
 }

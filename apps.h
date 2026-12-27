@@ -3,7 +3,7 @@
 struct Win { wstring aumid, exe; ULONGLONG born = 0; bool sure = false; };
 struct App {
     wstring aumid, exe, name, key; Com<IShellItem> pin; bool pinned = false; vector<HWND> wins; bool flash = false;
-    Sprite src; Levels lv; int uid = 0;
+    Sprite src; vector<std::pair<int, Levels>> cut; int uid = 0;      // cut: o icone ja reduzido para o tamanho de cada tela
 };
 struct IconDone { std::shared_ptr<App> a; Sprite src; wstring name; };
 struct Apps {
@@ -62,7 +62,7 @@ struct Apps {
         if (!p.w && !a.exe.empty()) { HICON ic = 0; UINT id; if (PrivateExtractIconsW(a.exe.c_str(), 0, 256, 256, &ic, &id, 1, 0) == 1 && ic) { p = fromIcon(ic); DestroyIcon(ic); } }
         if (!p.w && h) { DWORD_PTR r = 0; SendMessageTimeoutW(h, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 80, &r); if (!r) r = GetClassLongPtrW(h, GCLP_HICON); p = fromIcon((HICON)r); }
         if (!p.w) p = fromIcon(LoadIconW(0, IDI_APPLICATION));
-        if (p.w) { a.src = resample(p.px.data(), p.w, p.h, srcPx ? srcPx : need()); a.lv = iconLevels(a.src, iconPx, zoom); }
+        if (p.w) { a.src = resample(p.px.data(), p.w, p.h, srcPx ? srcPx : need()); a.cut.clear(); }
         if (a.name.empty() && !a.exe.empty()) a.name = fileDesc(a.exe);
     }
     // Buscar o icone pode levar dezenas de milissegundos: vai para outra thread e o app entra na barra quando chega.
@@ -117,7 +117,9 @@ struct Apps {
         }
         list = n; refresh();
     }
-    void resize(int px, float z) { if (px == iconPx && z == zoom) return; iconPx = px; zoom = z; for (auto& a : list) a->lv = iconLevels(a->src, iconPx, zoom); }
+    void resize(int px, float z) { if (px == iconPx && z == zoom) return; iconPx = px; zoom = z; recut(); }
+    void recut() { for (auto& a : list) a->cut.clear(); }
+    Levels levels(App& a, int px) { for (auto& c : a.cut) if (c.first == px) return c.second; if (!a.src.ok()) return nullptr; auto l = iconLevels(a.src, px, zoom); a.cut.emplace_back(px, l); return l; }
     void sharpen() { if (need() > srcPx) { srcPx = need(); reloadIcons(); } }      // so relê os icones quando ficam maiores do que a copia guardada
     void reloadIcons() { for (auto& a : list) loadIcon(*a, a->wins.empty() ? 0 : a->wins[0]); }
     bool refresh() {     // true se algo mudou

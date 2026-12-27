@@ -11,7 +11,7 @@
 ![Single 1.5 MB file](https://img.shields.io/badge/single_file-1.5_MB-a35bf0?style=flat-square)
 ![No installer](https://img.shields.io/badge/installer-none-e0569b?style=flat-square)
 
-[**Download**](../../releases/latest) · [Features](#features) · [Mouse shortcuts](#mouse-shortcuts) · [FAQ](#faq) · [Security](SECURITY.md) · [Build](#build)
+[**Download**](../../releases/latest) · [What's new](#whats-new) · [Features](#features) · [Mouse shortcuts](#mouse-shortcuts) · [FAQ](#faq) · [Security](SECURITY.md) · [Build](#build)
 
 <img src="docs/demo.gif" width="100%" alt="The mouse moves over the icons on the island and they grow. Thumbnails of the open windows appear. Then the volume panel opens and the sound output is switched.">
 
@@ -27,12 +27,41 @@ Your original taskbar is never modified, only hidden. Close LucidIsland and it c
 2. Open it. There is no installer and it does not ask for administrator rights.
 3. Right-click the island on the right and choose **Customize…**
 
-To open it together with Windows, turn on **Start with Windows** in that same menu.
+To open it together with Windows, turn on **Start with Windows** in the **System** tab of that window.
 
 > [!NOTE]
 > The app is not digitally signed, so Windows may say it does not recognize it. You can [check that your download is genuine](SECURITY.md#checking-your-download) or [build it yourself](#build).
 
+## What's new
+
+**Version 2.2** brings a [calendar](#glass-calendar) made of the same glass and [islands on every monitor](#islands-on-every-monitor). It also fixes tray icons that went missing when the computer started, and animations that got choppy when the app stayed open for days. The full list is in the [release notes](../../releases/latest).
+
 ## Features
+
+### Glass calendar
+
+Click the time and the calendar opens, in place of the Windows panel. Scroll to change the month and the pages slide by.
+
+<table>
+<tr>
+<td width="33%"><img src="docs/calendar.gif" alt="The calendar changes from December to March and back, with the pages sliding sideways"></td>
+<td width="33%"><img src="docs/calendar-day.png" alt="December 25 is selected and the calendar says it is in 9 days"></td>
+<td width="33%"><img src="docs/calendar-year.png" alt="The twelve months of 2026, with December in blue"></td>
+</tr>
+<tr>
+<td valign="top"><b>Month by month.</b> Use the arrows, the mouse wheel or the arrow keys.</td>
+<td valign="top"><b>How far away is it?</b> Click a day to find out. <b>Today</b> brings you back.</td>
+<td valign="top"><b>The whole year.</b> Click the month name to jump to any other month.</td>
+</tr>
+</table>
+
+Your Windows notifications are still one click away, at the bottom of the calendar. In the **Items** tab you can choose the first day of the week, or go back to the Windows panel.
+
+### Islands on every monitor
+
+<img src="docs/two-monitors.png" width="100%" alt="Two monitors side by side, each with its own pair of islands">
+
+Plug in another monitor and it gets its own islands, sized for that screen. In the **Monitors** tab you can choose everything, only the apps or only the clock, and whether each screen lists every app or just the ones open on it. If a game takes over one monitor, the islands on the other keep working.
 
 ### Live window previews
 
@@ -103,7 +132,7 @@ LucidIsland notices what is on your screen and uses only what it needs.
 | Normal use | Redraws only when something changes behind the glass, at about 30 frames per second |
 | Real-time glass (optional) | Follows the windows that pass behind the bar at the speed you choose, up to your display's maximum |
 | Windowed game, or Lite mode turned on | Freezes the glass and limits animations to 60 frames per second |
-| Full-screen game | Disappears, stops drawing and gives memory back |
+| Full-screen game | Disappears from that monitor, stops drawing there and gives memory back |
 
 Real-time glass is in the **System** tab and starts turned off. It only works while something is moving behind the bar, and it can pause by itself when your laptop is on battery.
 
@@ -118,7 +147,8 @@ In our tests, with a full-screen program open, it used less than 10 ms of proces
 | App | Right click | Lists its windows, opens another one or closes them |
 | Thumbnail | Middle click | Closes the window |
 | Volume | Middle click | Mutes or unmutes |
-| Time | Click | Opens Windows notifications |
+| Time | Click | Opens the calendar |
+| Calendar | Mouse wheel, or <kbd>←</kbd> <kbd>→</kbd> | Changes the month |
 | Right island | Right click | Opens the LucidIsland menu |
 
 ## FAQ
@@ -135,7 +165,7 @@ Right-click the island on the right and choose **Quit LucidIsland**. The Windows
 <summary><b>How do I remove it completely?</b></summary>
 <br>
 
-Turn off **Start with Windows**, quit LucidIsland and delete the `.exe`. Your settings are in `%APPDATA%\LucidIsland`, and you can delete that folder too. If you used a version from when the app was called Ilhas, there is also an old copy in `%APPDATA%\Ilhas`.
+Turn off **Start with Windows** in the System tab, quit LucidIsland and delete the `.exe`. Your settings are in `%APPDATA%\LucidIsland`, and you can delete that folder too. If you used a version from when the app was called Ilhas, there is also an old copy in `%APPDATA%\Ilhas`.
 
 </details>
 
@@ -159,7 +189,8 @@ No. LucidIsland does not connect to the internet. Your settings stay on your com
 <summary><b>What can't it do yet?</b></summary>
 <br>
 
-- It only appears on the main display, at the bottom of the screen.
+- The islands always sit at the bottom of the screen.
+- On a second monitor, the Start button opens the Start menu wherever Windows decides, which may be the main display.
 - Switching the sound output relies on an internal part of Windows that has no official documentation. A Windows update could break it.
 
 </details>
@@ -190,7 +221,7 @@ flowchart LR
 
 | File | Contents |
 | --- | --- |
-| `main.cpp` | Islands, panels, automatic style and main loop |
+| `main.cpp` | Islands, monitors, panels, calendar, automatic style and main loop |
 | `glass.cpp`, `glass.h` | Glass engine |
 | `ui.h` | Settings window |
 | `lang.h` | Text in every language |
