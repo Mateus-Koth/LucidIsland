@@ -9,7 +9,7 @@ static const wchar_t* REPO = UPD_TEST;      // so nos testes: servidor local
 #else
 static const wchar_t* REPO = L"https://github.com/koth-ia/LucidIsland/releases/";
 #endif
-enum { MSG = WM_APP + 13, LEAVE = 7 };      // LEAVE: codigo de saida do app quando ele fecha para dar lugar a versao nova
+enum { MSG = WM_APP + 13 };
 static const wchar_t *NEU = L".lucid-new", *OLD_ = L".lucid-old";      // nomes so nossos, ao lado do .exe, e so durante a troca
 enum Told { NOANSWER, LATEST, PERCENT, READY, FAIL };
 
@@ -68,36 +68,56 @@ static std::string sumOf(const std::string& list, const char* name) {      // li
     return "";
 }
 
-// ---- processo separado ----
+// ---- a troca ----
+// Tres processos participam: o app, o ajudante (apply) e o vigia. O app avisa por um evento com nome que esta saindo para dar lugar a versao nova;
+// o codigo de saida nao serve para isso, porque o Windows pode muda-lo no ultimo instante. Se o ajudante for interrompido, o vigia reabre o app.
+static wstring goName(DWORD app) { return L"Local\\LucidIslandTroca" + std::to_wstring(app); }
+static void note(const char* what, DWORD v = 0, bool first = false) {      // anota cada passo da ultima atualizacao; nada sobre a pessoa
+#ifdef UPD_LOG_HERE
+    wchar_t b[1100]; GetModuleFileNameW(0, b, 1024); if (wchar_t* s = wcsrchr(b, L'\\')) wcscpy(s + 1, L"atualizacao.log");
+#else
+    wchar_t b[1100]; ExpandEnvironmentStringsW(L"%APPDATA%\\LucidIsland\\update.log", b, 1100);
+#endif
+    HANDLE f = CreateFileW(b, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, first ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0); if (f == INVALID_HANDLE_VALUE) return; SYSTEMTIME t; GetLocalTime(&t);
+    char l[300]; int n = wsprintfA(l, "%02d:%02d:%02d.%03d [%lu] %s %lu\r\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, GetCurrentProcessId(), what, v); DWORD w; if (n > 0) WriteFile(f, l, (DWORD)n, &w, 0); CloseHandle(f);
+}
 static int look(HWND to) { int v = 0; Web w; bool ok = w.get(wstring(REPO) + L"latest/download/SHA256SUMS.txt", 4096, 0, &v); PostMessageW(to, MSG, ok ? LATEST : NOANSWER, v); return 0; }
-static bool move(const wstring& a, const wstring& b) { for (int i = 0; i < 40; i++) { if (MoveFileExW(a.c_str(), b.c_str(), 0)) return true; if (GetLastError() == ERROR_FILE_NOT_FOUND) return false; Sleep(250); } return false; }      // o antivirus pode segurar o arquivo por um instante
+static bool move(const wstring& a, const wstring& b) { for (int i = 0; i < 24; i++) { if (MoveFileExW(a.c_str(), b.c_str(), 0)) return true; if (GetLastError() == ERROR_FILE_NOT_FOUND) return false; Sleep(250); } return false; }      // o antivirus pode segurar o arquivo por um instante
 static void drop(const wstring& f) { for (int i = 0; i < 20 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; i++) Sleep(250); }
-static HANDLE start(const wstring& exe, const wchar_t* arg, DWORD* pid = 0) { wstring c = L"\"" + exe + L"\" " + arg; STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; if (!CreateProcessW(exe.c_str(), &c[0], 0, 0, FALSE, 0, 0, 0, &si, &pi)) return 0; CloseHandle(pi.hThread); if (pid) *pid = pi.dwProcessId; return pi.hProcess; }
+static HANDLE start(const wstring& exe, const wchar_t* arg, DWORD* pid = 0) { wstring c = L"\"" + exe + L"\" " + arg; STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; if (!CreateProcessW(exe.c_str(), &c[0], 0, 0, FALSE, NORMAL_PRIORITY_CLASS, 0, 0, &si, &pi)) { note("abrir falhou, erro", GetLastError()); return 0; } CloseHandle(pi.hThread); note("abriu o processo", pi.dwProcessId); if (pid) *pid = pi.dwProcessId; return pi.hProcess; }
+static bool opened(DWORD not_ = 0) { HWND h = FindWindowW(L"IlhasControle", 0); DWORD q = 0; if (h) GetWindowThreadProcessId(h, &q); return q && q != not_; }
 static bool alive(HANDLE p, DWORD pid) {      // a versao nova abriu e continua de pe?
     ULONGLONG t0 = GetTickCount64(), up = 0; for (;;) {
-        if (WaitForSingleObject(p, 200) == WAIT_OBJECT_0) { DWORD c = 1; GetExitCodeProcess(p, &c); return !c || c == LEAVE; } ULONGLONG t = GetTickCount64(); DWORD q = 0; HWND h = FindWindowW(L"IlhasControle", 0); if (h) GetWindowThreadProcessId(h, &q);
+        if (WaitForSingleObject(p, 200) == WAIT_OBJECT_0) { DWORD c = 1; GetExitCodeProcess(p, &c); note("a versao nova fechou, codigo", c); return !c; } ULONGLONG t = GetTickCount64(); DWORD q = 0; HWND h = FindWindowW(L"IlhasControle", 0); if (h) GetWindowThreadProcessId(h, &q);
         if (q != pid) up = 0; else if (!up) up = t; if (up && t - up > 4000) return true; if (!up && t - t0 > 25000) { TerminateProcess(p, 1); WaitForSingleObject(p, 5000); return false; }
     }
 }
 static int apply(HWND to, DWORD pid, int ver) {
     wchar_t b[1024]; GetModuleFileNameW(0, b, 1024); const wstring me = b, neu = me + NEU, old = me + OLD_; auto tell = [&](Told c, int v = 0) { PostMessageW(to, MSG, c, v); };
-    HANDLE app = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!app) return 1; bool ok = false;
+    note("ajudante aberto, versao", ver, true); HANDLE app = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid), go = OpenEventW(SYNCHRONIZE, FALSE, goName(pid).c_str()); CreateMutexW(0, TRUE, (goName(pid) + L"ajudante").c_str()); bool ok = false;      // o mutex solta sozinho quando este processo acaba: e como o vigia sabe
+    if (!app || !go) { note("sem acesso ao app, erro", GetLastError()); tell(FAIL); return 1; }
     HANDLE f = CreateFileW(neu.c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);      // pasta sem permissao: descobre antes de baixar
     if (f != INVALID_HANDLE_VALUE) {
         std::string sums, exe; { Web w; const wstring base = wstring(REPO) + L"download/v" + text(ver) + L"/"; int last = -9; ok = ver > mine() && w.get(base + L"SHA256SUMS.txt", 4096, &sums, 0) && w.get(base + L"LucidIsland.exe", 64 << 20, &exe, 0, [&](int p) { if (p - last >= 3 || p == 100) tell(PERCENT, last = p); }); }
         const std::string want = sumOf(sums, "LucidIsland.exe"); ok = ok && want.size() == 64 && sha256(exe) == want; DWORD n = 0; ok = ok && WriteFile(f, exe.data(), (DWORD)exe.size(), &n, 0) && n == exe.size() && FlushFileBuffers(f); CloseHandle(f);
         if (ok) { DWORD z = 0, s = GetFileVersionInfoSizeW(neu.c_str(), &z); vector<BYTE> v(s); ok = s && GetFileVersionInfoW(neu.c_str(), 0, s, v.data()) && verIn(v.data(), s) == ver; }      // e mesmo a versao prometida?
     }
-    if (!ok) { tell(FAIL); drop(neu); return 1; }
-    tell(READY); WaitForSingleObject(app, INFINITE); DWORD code = 0; GetExitCodeProcess(app, &code); CloseHandle(app); if (code != LEAVE) { drop(neu); return 0; }      // a pessoa fechou o app no meio: nao reabre sozinho
-    drop(old); if (!move(me, old)) { drop(neu); start(me, L"--falhou"); return 1; } if (!move(neu, me)) { move(old, me); start(me, L"--falhou"); return 1; }
-    DWORD np = 0; HANDLE p = start(me, L"--atualizado", &np); if (p && alive(p, np)) return 0;
-    if (move(me, neu) && move(old, me)) drop(neu); start(me, L"--falhou"); return 1;      // nao abriu: volta para a versao que funcionava
+    if (!ok) { note("download recusado, erro", GetLastError()); tell(FAIL); drop(neu); return 1; }
+    note("download conferido"); tell(READY); HANDLE w[] = { go, app }; WaitForMultipleObjects(2, w, FALSE, INFINITE);
+    if (WaitForSingleObject(go, 0) != WAIT_OBJECT_0) { note("o app foi fechado pela pessoa"); drop(neu); return 0; }      // nao reabre sozinho
+    if (WaitForSingleObject(app, 8000) != WAIT_OBJECT_0) { note("o app demorou para fechar"); TerminateProcess(app, 1); WaitForSingleObject(app, 5000); } DWORD code = 0; GetExitCodeProcess(app, &code); note("app fechou, codigo", code);
+    drop(old); bool a = move(me, old); if (!a) note("guardar a versao antiga falhou, erro", GetLastError()); bool c = a && move(neu, me); if (a && !c) { note("colocar a versao nova falhou, erro", GetLastError()); move(old, me); }
+    if (c) { note("arquivo trocado"); DWORD np = 0; HANDLE p = start(me, L"--atualizado", &np); if (p && alive(p, np)) { note("pronto"); return 0; } note("a versao nova nao abriu, voltando"); if (move(me, neu)) move(old, me); }
+    drop(neu); start(me, L"--falhou"); return 1;
+}
+static void rescue(DWORD pid) {      // no vigia: o app saiu para atualizar; garante que alguma versao reabra
+    if (HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, (goName(pid) + L"ajudante").c_str())) { WaitForSingleObject(m, 90000); CloseHandle(m); } for (int i = 0; i < 16; i++) { if (opened(pid)) return; Sleep(250); }
+    wchar_t b[1024]; GetModuleFileNameW(0, b, 1024); const wstring me = b, old = me + OLD_; if (GetFileAttributesW(me.c_str()) == INVALID_FILE_ATTRIBUTES) move(old, me); note("ajudante interrompido; o vigia reabre"); start(me, L"--falhou");
 }
 
 // ---- no app ----
 struct State {
-    enum Act { IDLE, LOOK, LOAD, SWAP } act = IDLE; int ver = 0, pct = 0, day = 0; bool failed = false, asked = false, fresh = false; int said = 0; double next = 0; HANDLE proc = 0; int gone = 0;      // ver: versao mais nova que esta, ou 0; said: resposta da ultima procura (1 em dia, 2 sem resposta)
+    enum Act { IDLE, LOOK, LOAD, SWAP } act = IDLE; int ver = 0, pct = 0, day = 0; bool failed = false, asked = false, fresh = false; int said = 0; double next = 0; HANDLE proc = 0; int gone = 0; HANDLE go = 0;      // ver: versao mais nova que esta, ou 0; said: resposta da ultima procura (1 em dia, 2 sem resposta)
     static int today() { FILETIME f; GetSystemTimeAsFileTime(&f); return (int)(((ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime) / 864000000000ull); }
     void load(const wchar_t* ini) { ver = GetPrivateProfileIntW(L"versao", L"nova", 0, ini); day = GetPrivateProfileIntW(L"versao", L"dia", 0, ini); if (ver <= mine()) ver = 0; }      // o aviso continua depois de reiniciar, sem perguntar de novo
     void save(const wchar_t* ini) { WritePrivateProfileStringW(L"versao", L"nova", std::to_wstring(ver).c_str(), ini); WritePrivateProfileStringW(L"versao", L"dia", std::to_wstring(day).c_str(), ini); }

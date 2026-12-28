@@ -861,9 +861,9 @@ static void setMode(Mode m) {
     for (int i = 0; i < MAXB; i++) if (!want[i]) sleepBar(i, false); boost();
 }
 static int watchdog(DWORD pid) {   // processo vigia: se o app for encerrado a forca, devolve a barra do Windows
-    HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid); if (p) { WaitForSingleObject(p, INFINITE); CloseHandle(p); }
+    HANDLE go = OpenEventW(SYNCHRONIZE, FALSE, upd::goName(pid).c_str()), p = OpenProcess(SYNCHRONIZE, FALSE, pid); if (p) { WaitForSingleObject(p, INFINITE); CloseHandle(p); } const bool swap = go && WaitForSingleObject(go, 0) == WAIT_OBJECT_0;
     for (int i = 0, ok = 0; i < 24 && ok < 6; i++) { if (FindWindowW(L"IlhasControle", 0)) return 0; HWND r = Tray::real(); bool up = r && IsWindowVisible(r); for (HWND h : windowsSide()) up &= (bool)IsWindowVisible(h); if (up) ok++; else { ok = 0; restoreBar(); } Sleep(250); }     // confirma que ela voltou e ficou; para se outro Ilhas ja abriu
-    return 0;
+    if (swap) upd::rescue(pid); return 0;
 }
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     HI = hi; if (!wcsncmp(cmd, L"--vigia ", 8)) return watchdog(_wtoi(cmd + 8));
@@ -881,6 +881,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     ctrl = CreateWindowExW(WS_EX_TOOLWINDOW, L"IlhasControle", APP, WS_POPUP, 0, 0, 1, 1, 0, 0, hi, 0); apps.mine = ctrl;
     { MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi); MON = scr[0].mon = mi.rcMonitor; } live = testing ? _wtoi(te) >= 2 : captureTest(); tip.s.feed = &eyes[0].note; panel.s.feed = &eyes[0].pane; peek.s.feed = &eyes[0].view; a.lpfnWndProc = thumbProc; a.lpszClassName = L"IlhasPrevia"; RegisterClassW(&a);
     tip.s.create(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT); panel.s.create(0); peek.s.create(WS_EX_NOACTIVATE); panel.A.k = 210; panel.A.c = 25;
+    news.go = CreateEventW(0, TRUE, FALSE, upd::goName(GetCurrentProcessId()).c_str());
     if (!testing) { wchar_t e[MAX_PATH]; GetModuleFileNameW(0, e, MAX_PATH); wstring c = L"\"" + wstring(e) + L"\" --vigia " + std::to_wstring(GetCurrentProcessId()); STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; if (CreateProcessW(0, &c[0], 0, 0, FALSE, 0, 0, 0, &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); } }
     lastFg = GetForegroundWindow(); doLayout(); relayout = false; apps.srcPx = apps.need(); apps.setPins(); wallDirty = false; syncApps();
     realBar = Tray::real(); tray.changed = [] { if (panel.open && panel.make && panel.key == K_CHEV * 100000) { panel.width = trayWidth(); panel.refresh(); } }; tray.start(hi);
@@ -929,7 +930,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
             if (trimAt > 0) { if (t >= trimAt && !ui.h) { trimAt = 0; SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); } else if (!ui.h) wakeAt(trimAt); }     // devolve a memoria usada so para abrir
             float w = wakeT - secs(); SYSTEMTIME st; GetLocalTime(&st); w = std::min(w, 60.02f - st.wSecond - st.wMilliseconds / 1000.f); if (w <= 60.02f && st.wMinute != lastMin) { slowAt = 0; w = 0; } if (w > 0) MsgWaitForMultipleObjectsEx(1, &ev, (DWORD)std::max(1.f, w * 1000), QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
     }
+    if (news.act == upd::State::SWAP) { SetEvent(news.go); saveCfg(); }      // a partir daqui a troca acontece, mesmo que o fechamento de errado
     for (auto h : hooks) if (h) UnhookWinEvent(h); for (auto h : showHooks) if (h) UnhookWinEvent(h);
     if (news.act != upd::State::SWAP) each([] { ShowWindow(B->dock.s.h, SW_HIDE); ShowWindow(B->stat.s.h, SW_HIDE); });      // trocando de versao: as ilhas ficam na tela ate o ultimo instante
-    ownIcon(false); DeregisterShellHookWindow(ctrl); mon_.stop(); for (auto& q : scr) if (q.reg) { APPBARDATA b{}; b.cbSize = sizeof b; b.hWnd = q.aux; SHAppBarMessage(ABM_REMOVE, &b); } tray.stop(); if (!testing) restoreBar(); saveCfg(); CloseHandle(mx); ExitProcess(news.act == upd::State::SWAP ? upd::LEAVE : 0);
+    ownIcon(false); DeregisterShellHookWindow(ctrl); mon_.stop(); for (auto& q : scr) if (q.reg) { APPBARDATA b{}; b.cbSize = sizeof b; b.hWnd = q.aux; SHAppBarMessage(ABM_REMOVE, &b); } tray.stop(); if (!testing) restoreBar(); saveCfg(); CloseHandle(mx); TerminateProcess(GetCurrentProcess(), 0);      // tudo ja foi salvo e devolvido: sai na hora, sem depender dos drivers de video e som para terminar
+    return 0;
 }

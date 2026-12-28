@@ -144,7 +144,7 @@ Every change shows up right away and is saved.
 </tr>
 </table>
 
-You can turn the notices off, or check whenever you want, in the **System** tab. If you have version 2.2.1 or older, download 2.3 [by hand](#download) once. From then on it is one click.
+You can turn the notices off, or check whenever you want, in the **System** tab. If you have version 2.3.0 or older, download the latest one [by hand](#download) once. From then on it is one click.
 
 ### Made for gaming
 
