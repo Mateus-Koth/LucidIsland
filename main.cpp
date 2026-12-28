@@ -11,9 +11,11 @@
 #include <cwchar>
 #include <commdlg.h>
 #include "cfg.h"
+#include "update.h"
 
 static const wchar_t *APP = L"LucidIsland", *OLD = L"Ilhas";      // OLD: nome ate a versao 1.9. As janelas e o mutex mantem o nome interno antigo para uma versao nova assumir o lugar da velha
 static HINSTANCE HI; static HWND ctrl; static ULONG_PTR gdip;
+static upd::State news;
 static float S = 1; static RECT MON; static bool testing, live = false, quitting;      // S e MON: escala e area da tela em uso agora (ver Use)
 // Cada monitor tem o seu par de ilhas. A tela 0 e sempre a principal; as outras so existem com um segundo monitor ligado.
 enum { MAXB = 6 }; static int BI = 0;
@@ -262,10 +264,12 @@ static bool captureTest() {
 
 // ---------------- dica (nome do app) ----------------
 struct Tip {
-    Surface s; Spring X, W, A; Sprite txt; bool ink = false; wstring cur; float bottom = 0; bool on = false, vis = false; double since = 0; wstring want; float wantX = 0; const void* who = 0; int mon = 0;
-    void kill() { on = false; A.set(0); if (vis) { vis = false; ShowWindow(s.h, SW_HIDE); s.feed->stop(); s.release(); } }
-    void ask(const wstring& t, float x, double t0) { if (t.empty()) { hide(); return; } if (mon != BI) { kill(); mon = BI; } if (!on) since = t0; on = true; want = t; wantX = x; }
-    void hide() { on = false; A.t = 0; }
+    Surface s; Spring X, W, A; Sprite txt; bool ink = false; wstring cur; float bottom = 0; bool on = false, vis = false; double since = 0; wstring want; float wantX = 0; const void* who = 0; int mon = 0; double until = 0;      // until: o aviso de versao nova some sozinho
+    void calm() { if (until > 0) { until = 0; solid(false); } }
+    void kill() { calm(); on = false; A.set(0); if (vis) { vis = false; ShowWindow(s.h, SW_HIDE); s.feed->stop(); s.release(); } }
+    void ask(const wstring& t, float x, double t0) { calm(); if (t.empty()) { hide(); return; } if (mon != BI) { kill(); mon = BI; } if (!on) since = t0; on = true; want = t; wantX = x; }
+    void hide() { calm(); on = false; A.t = 0; }
+    void solid(bool c) { LONG_PTR e = GetWindowLongPtrW(s.h, GWL_EXSTYLE), n = c ? e & ~WS_EX_TRANSPARENT : e | WS_EX_TRANSPARENT; if (n != e) SetWindowLongPtrW(s.h, GWL_EXSTYLE, n); }      // so o aviso aceita clique; o nome dos icones deixa o mouse passar
     void now_() { since = -9; }
     bool busy() { if (on && !vis) wakeAt(since + .385f); if (!vis) return false; return X.busy() || W.busy() || A.busy() || s.dark.busy() || s.dirty || (on && want != cur); }
     void frame(double t, float dt) {
@@ -459,6 +463,7 @@ struct Island {
         };
         for (int i = 0; i < (int)items.size(); i++) if (i != hot) paint(items[i]); if (hot >= 0 && hot < (int)items.size()) paint(items[hot]);     // o maior fica por cima
         for (auto& i : items) if (i.k == K_APP && i.in.x > .05f) { bool fl = i.app->flash; g.dot(itemX(i), g.sy + g.sh - std::max(3.2f, (cfg.height - cfg.icon) * .26f) * S, std::max(i.in.x, 1.f) * S, 3 * S, std::clamp(i.in.x / 4, 0.f, 1.f) * (fl ? 1 : i.in.t > 12 ? .95f : .6f) * i.ap.x, D, 0xFF9F0A, fl); }
+        for (auto& i : items) if (i.k == K_CHEV && i.in.x > .05f) { float o = i.g * S * slotK * i.sc.x * i.ap.x * .46f, w = 7.5f * S * i.in.x; g.dot(itemX(i) + o, cy - o, w, w, i.ap.x, D, 0x0A84FF, true); }      // ha versao nova
     }
     void click(int i, bool right, bool mid);
 };
@@ -487,6 +492,7 @@ static void syncIfChanged() {
     each([] { wstring q; for (auto& a : apps.list) { vector<HWND> w = here(*a); bool act = std::find(w.begin(), w.end(), lastFg) != w.end() && !IsIconic(lastFg); q += std::to_wstring(a->uid) + L"|" + std::to_wstring(w.size()) + (act ? L"a" : a->flash ? L"f" : L"-") + (w.size() == 1 ? winText(w[0]) : L"") + L"\n"; }
         if (q != scr[BI].last) { scr[BI].last = q; syncAppsHere(); } });
 }
+static wstring newsTitle() { return TL(L"Vers\u00E3o ") + upd::text(news.ver) + TL(L" dispon\u00EDvel"); }
 static wstring fmtTime() { wchar_t b[64]; GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, 0, 0, b, 64); return b; }
 static wstring fmtDate(const wchar_t* f) { wchar_t b[128]; GetDateFormatEx(localeName(), f ? 0 : DATE_LONGDATE, 0, f, b, 128, 0); wstring s = b; if (f) s.erase(std::remove(s.begin(), s.end(), L'.'), s.end()); return s; }
 static void syncStatHere() {
@@ -494,7 +500,7 @@ static void syncStatHere() {
     wstring T = fmtTime(), D = fmtDate(LANG == L_EN ? L"ddd, MMM d" : LANG == L_FR ? L"ddd d MMM" : L"ddd, d MMM"); auto& v = B->stat.items; vector<Item> n; float gs = std::clamp(cfg.icon * .68f, 15.f, cfg.height * .56f), Z = 1 + (cfg.zoom - 1) * .8f, sp = cfg.gap * .94f, F = std::clamp(cfg.height / 48, .84f, 1.3f);
     auto add = [&](Kind k, float w, float g, Levels l, wstring t) { Item i; i.k = k; for (auto& o : v) if (o.k == k && !o.dying) i = o; i.w = w; i.g = g; i.lv = l; i.tip = t; n.push_back(i); };
     auto two = [&](Kind k, Glyph g, float d, float w, float val, int st, wstring t) { add(k, w, d, glyphLevels(g, d, S, Z, val, st), t); };
-    if (!slim && cfg.chev > .5f) two(K_CHEV, G_CHEVRON, gs * .9f, gs + sp, 0, 0, TL(L"\u00CDcones ocultos"));
+    if (!slim && (cfg.chev > .5f || news.show(cfg.upd > .5f))) two(K_CHEV, G_CHEVRON, gs * .9f, gs + sp, 0, 0, news.show(cfg.upd > .5f) ? newsTitle() : TL(L"\u00CDcones ocultos")); if (!n.empty()) n.back().in.t = news.show(cfg.upd > .5f);
     wstring nn = sys.netName.empty() ? (sys.net == 1 ? L"Wi-Fi" : TL(L"Rede")) : sys.netName; if (sys.net == 1 && sys.quality >= 0) nn += L"  \u00B7  " + std::to_wstring(sys.quality) + L"%";
     if (!slim && cfg.net > .5f) two(K_NET, sys.net == 1 ? G_WIFI : sys.net == 2 ? G_ETH : G_NONET, gs, gs + sp, sys.bars, 0, sys.net ? nn : TL(L"Sem conex\u00E3o"));
     if (!slim && cfg.vol > .5f) two(K_VOL, G_VOL, gs, gs + sp, sys.vol, sys.mute || !sys.audio, !sys.audio ? TL(L"Sem dispositivo de som") : sys.mute ? TL(L"Volume: mudo") : TL(L"Volume: ") + std::to_wstring((int)std::lround(sys.vol * 100)) + L"%");
@@ -547,9 +553,26 @@ static void setAuto(int); static void keepOwn();
 static void commit() { keepOwn(); if (apps.need() > apps.srcPx) { apps.sharpen(); syncApps(); } reserve(); bool ok = saveCfg(); if (onSaved) onSaved(ok); slowAt = 0; }     // ao soltar: grava e reserva o espaco certo na tela
 static void setLang(int i); static void setRt(bool on); static void setLite(bool on); static void rtSync(); static void setAuto(int m); static void autoTick(bool force); static void keepOwn(); static void openSound();
 static void demoHover() { demoT = secs() + 1.6f; }
+// ---------------- versao nova ----------------
+static void newsSync(bool all = true);
+static int awake() { int k = panel.mon; if (!scr[k].on || scr[k].asleep) for (k = 0; k < MAXB - 1 && (!scr[k].on || scr[k].asleep);) k++; return k; }      // a tela em que a pessoa estava, se nao estiver com um jogo
+static void newsSay(const wstring& t, float secs_) {      // aviso pequeno, de vidro, em cima da seta; nao tira o foco de nada
+    if (panel.open || mode == SLEEP) return; Use u(awake()); if (B->stat.off) return; float x = B->stat.center - 100 * S; for (auto& i : B->stat.items) if (i.k == K_CHEV) x = B->stat.restX(i); tip.who = &news; tip.bottom = B->stat.s.y + B->stat.s.g.sy - 7 * S; tip.ask(t, x, secs()); tip.now_(); tip.solid(true); tip.until = secs() + secs_;
+}
+static wstring newsStep() { return news.act == upd::State::SWAP ? wstring(TL(L"Reabrindo\u2026")) : news.pct ? TL(L"Baixando\u2026 ") + std::to_wstring(news.pct) + L"%" : wstring(TL(L"Baixando\u2026")); }
+static void newsPage() { panel.close(); run((wstring(upd::REPO) + L"latest").c_str()); }
+static void newsLook(bool asked) { if (news.act != upd::State::IDLE) return; news.said = 0; news.asked |= asked; if (news.spawn(L"--procurar " + std::to_wstring((ULONGLONG)(ULONG_PTR)ctrl))) news.act = upd::State::LOOK; else { news.said = 2; news.next = secs() + 3600; } newsSync(false); }
+static void newsGo() {      // clicou em atualizar
+    if (!news.ver || news.act >= upd::State::LOAD) return; news.failed = false; news.pct = 0; if (news.spawn(L"--atualizar " + std::to_wstring((ULONGLONG)(ULONG_PTR)ctrl) + L" " + std::to_wstring(GetCurrentProcessId()) + L" " + std::to_wstring(news.ver))) news.act = upd::State::LOAD; else news.failed = true; if (tip.on && tip.who == &news) newsSay(news.failed ? wstring(TL(L"N\u00E3o deu para atualizar")) : newsStep(), 20); newsSync();
+}
+static void newsClick() { if (news.act >= upd::State::LOAD) return; if (news.failed) newsPage(); else newsGo(); }
+static void newsRow(vector<PI>& v) {
+    if (!news.show(cfg.upd > .5f)) return; PI p; p.t = P_TILE; p.chip = 2; p.icon = glyph(G_DOWN, 17, S); p.icon.mask = false; p.fn = newsClick; bool run_ = news.act >= upd::State::LOAD;
+    p.text = run_ ? wstring(TL(L"Atualizando para a ")) + upd::text(news.ver) : news.failed ? wstring(TL(L"N\u00E3o deu para atualizar")) : newsTitle(); p.sub = run_ ? newsStep() : news.failed ? TL(L"Abrir a p\u00E1gina do download") : TL(L"Clique para atualizar"); v.push_back(p); PI s; s.t = P_SEP; v.push_back(s);
+}
 static vector<PI> settings() {      // so o que se usa no dia a dia; idioma, inicio com o Windows, previas e estilo automatico ficam na janela de personalizacao
     vector<PI> v; auto add = [&](PT t, const wchar_t* s, std::function<void()> f = {}, bool on = false) { PI p; p.t = t; p.text = s; p.fn = f; p.on = on; v.push_back(p); };
-    add(P_ROW, TL(L"Personalizar\u2026"), [] { panel.close(); openUi(); }); add(P_SEP, L"");
+    newsRow(v); add(P_ROW, TL(L"Personalizar\u2026"), [] { panel.close(); openUi(); }); add(P_SEP, L"");
     if (live) add(P_TOGGLE, TL(L"Vidro em tempo real"), [] { setRt(cfg.rt < .5f); }, cfg.rt > .5f);
     add(P_TOGGLE, TL(L"Modo leve (jogos em janela)"), [] { setLite(cfg.lite < .5f); }, cfg.lite > .5f);
     if (sys.audio) add(P_ROW, TL(L"Sa\u00EDda de som e volumes\u2026"), [] { panel.close(); openSound(); });
@@ -564,7 +587,7 @@ static void ownIcon(bool on) {
     if (on) tray.own(ctrl, 1, n.uCallbackMessage, ic, n.szTip); Shell_NotifyIconW(on ? NIM_ADD : NIM_DELETE, &n);
 }
 static void trayMenu() {      // abre sobre a seta da bandeja, na tela em que a pessoa estava
-    int k = panel.mon; if (!scr[k].on || scr[k].asleep) for (k = 0; k < MAXB - 1 && (!scr[k].on || scr[k].asleep);) k++; Use u(k); float x = B->stat.center - 145 * S; for (auto& i : B->stat.items) if (i.k == K_CHEV) x = B->stat.restX(i); panel.bottom = topY(); panel.show(-9, x, 290, settings);
+    Use u(awake()); float x = B->stat.center - 145 * S; for (auto& i : B->stat.items) if (i.k == K_CHEV) x = B->stat.restX(i); panel.bottom = topY(); panel.show(-9, x, 290, settings);
 }
 // ---------------- painel rapido: rede, volume, brilho e bateria ----------------
 static vector<PI> quick() {     // desenhado pelo proprio Ilhas, por isso abre na hora
@@ -614,9 +637,10 @@ static vector<PI> calendar() {
     add(P_SEP, L"", L"", {}); add(P_ROW, TL(L"Notifica\u00E7\u00F5es do Windows"), L"", [] { panel.close(); keys({ VK_LWIN, 'N' }); }); add(P_ROW, TL(L"Ajustar data e hora"), L"", [] { panel.close(); run(L"ms-settings:dateandtime"); }); return v;
 }
 static void openCal(float x) { cal.sel = today(); SYSTEMTIME t = dayOf(cal.sel); cal.y = t.wYear; cal.m = t.wMonth; cal.year = false; panel.show(CALEND, x, 318, calendar); }
+static float trayWidth() { size_t c = tray.visible().size(); float w = c ? 14 + 42.f * std::min<size_t>(c, 5) + 2 : 200; return news.show(cfg.upd > .5f) ? std::max(w, 268.f) : w; }
 static vector<PI> trayItems() {
-    vector<PI> v; auto all = tray.visible(); std::stable_partition(all.begin(), all.end(), [](TrayIcon* t) { return t->h == ctrl; }); for (TrayIcon* t : all) { PI p; p.t = P_CELL; p.icon = tray.px == px(20) || !t->s.ok() ? t->s : resample(t->s.px.data(), t->s.w, t->s.h, px(20)); p.text = t->tip.substr(0, t->tip.find_first_of(L"\r\n")); HWND h = t->h; UINT id = t->uid; p.cell = [h, id](bool r) { for (auto& i : tray.icons) if (i.h == h && i.uid == id) { Tray::click(i, r); break; } }; v.push_back(p); }
-    if (v.empty()) { PI p; p.t = P_HEAD; p.text = TL(L"Nenhum \u00EDcone na bandeja"); v.push_back(p); } return v;
+    vector<PI> v; newsRow(v); auto all = tray.visible(); std::stable_partition(all.begin(), all.end(), [](TrayIcon* t) { return t->h == ctrl; }); for (TrayIcon* t : all) { PI p; p.t = P_CELL; p.icon = tray.px == px(20) || !t->s.ok() ? t->s : resample(t->s.px.data(), t->s.w, t->s.h, px(20)); p.text = t->tip.substr(0, t->tip.find_first_of(L"\r\n")); HWND h = t->h; UINT id = t->uid; p.cell = [h, id](bool r) { for (auto& i : tray.icons) if (i.h == h && i.uid == id) { Tray::click(i, r); break; } }; v.push_back(p); }
+    if (all.empty()) { PI p; p.t = P_HEAD; p.text = TL(L"Nenhum \u00EDcone na bandeja"); v.push_back(p); } return v;
 }
 static std::function<vector<PI>()> windowList(std::shared_ptr<App> a, bool menu) {
     return [a, menu] {
@@ -640,7 +664,7 @@ void Island::click(int n, bool right, bool mid) {
     if (right) { panel.show(key, ax, 290, settings); return; }
     switch (i.k) {
     case K_START: keys({ VK_LWIN }); break;
-    case K_CHEV: { if (!testing) tray.chase(); size_t c = std::max<size_t>(tray.visible().size(), 1); panel.show(key, ax, c == 1 && tray.visible().empty() ? 200 : 14 + 42.f * std::min<size_t>(c, 5) + 2, trayItems); } break;
+    case K_CHEV: { if (!testing) tray.chase(); panel.show(key, ax, trayWidth(), trayItems); } break;
     case K_VOL: if (mid) { mon_.tog = true; mon_.poke(); break; } [[fallthrough]];
     case K_NET: case K_BAT: page = 0; mixer.iconPx = px(22); panel.show(QUICK, ax, 318, [] { return page ? sound() : quick(); }); bt.show(true); if (cfg.outs > .5f || cfg.mix > .5f) mixer.show(true); brightAt = secs() + .3f; break;     // primeiro aparece, depois confere o brilho atual
     case K_CLOCK: if (cfg.cal > .5f) openCal(ax); else keys({ VK_LWIN, 'N' }); break;
@@ -650,7 +674,34 @@ void Island::click(int n, bool right, bool mid) {
 
 static bool nightNow(); static void setMons(int m);
 static void setRt(bool); static void rtSync(); static wstring rtNote(); static void setLang(int i);
+static wstring newsButton() { return news.act == upd::State::LOOK ? wstring(TL(L"Procurando\u2026")) : news.act >= upd::State::LOAD ? newsStep() : news.ver ? TL(L"Atualizar para a ") + upd::text(news.ver) : wstring(TL(L"Procurar agora")); }
+static wstring newsNote() { return news.failed ? TL(L"N\u00E3o deu para atualizar. Tente de novo.") : news.said == 1 ? TL(L"Voc\u00EA j\u00E1 tem a vers\u00E3o mais nova.") : news.said == 2 ? TL(L"Sem resposta do GitHub agora.") : L""; }
 #include "ui.h"
+static void newsSync(bool all) {      // mostra o estado novo onde ele aparece
+    if (all) { bool on = news.show(cfg.upd > .5f), had = false; each([&] { for (auto& i : B->stat.items) had |= i.k == K_CHEV && i.in.t > .5f; }); if (on != had) syncStat(); if (panel.open && panel.key != QUICK && panel.key != CALEND) { if (panel.key == K_CHEV * 100000) panel.width = trayWidth(); panel.refresh(); } }
+    if (ui.h && ui.tab == Ui::NT - 1) { ui.build(); ui.redraw(); }
+}
+static void newsTold(int what, int v) {      // recado do processo separado
+    typedef upd::State N; bool on = cfg.upd > .5f, mineTip = tip.on && tip.who == &news; if (what == upd::NOANSWER || what == upd::LATEST) { if (news.act != N::LOOK) return; news.act = N::IDLE; news.next = secs() + 3600; }
+    if (what == upd::NOANSWER) news.said = 2;
+    if (what == upd::LATEST) { int had = news.ver; news.day = N::today(); news.ver = v > upd::mine() ? v : 0; news.said = news.ver ? 0 : 1; if (news.ver != had) news.failed = false; news.fresh |= news.ver && news.ver != had && on; news.save(iniPath().c_str()); }
+    if (what == upd::PERCENT && news.act == N::LOAD) { news.pct = std::clamp(v, 0, 100); if (mineTip) newsSay(newsStep(), 20); }
+    if (what == upd::READY && news.act == N::LOAD) { news.act = N::SWAP; slowAt = 0; if (mineTip) newsSay(newsStep(), 20); }
+    if (what == upd::FAIL && news.act >= N::LOAD) { news.act = N::IDLE; news.failed = true; newsSay(TL(L"N\u00E3o deu para atualizar"), 8); }
+    newsSync();
+}
+#ifdef UPD_TEST
+static const bool newsTest = true;
+#else
+static const bool newsTest = false;
+#endif
+static double newsNoteAt = 0;      // logo depois de trocar de versao: conta que deu certo (ou que nao deu)
+static void newsTick(double t) {      // de carona no relogio de 2,5 s, com o app em uso normal
+    typedef upd::State N; if (news.lost()) newsTold(news.act == N::LOOK ? upd::NOANSWER : upd::FAIL, 0); if (mode == SLEEP) return; if (news.act == N::SWAP) { static double at = 0; if (!at) at = t + .5; if (t >= at) { if (news.proc && WaitForSingleObject(news.proc, 0) == WAIT_OBJECT_0) { at = 0; newsTold(upd::FAIL, 0); } else quitting = true; } return; }
+    news.clean(t); if (newsNoteAt > 0 && t >= newsNoteAt && mode == NORMAL) { newsNoteAt = 0; newsSay(news.failed ? wstring(TL(L"N\u00E3o deu para atualizar")) : TL(L"Atualizado para a vers\u00E3o ") + upd::text(upd::mine()), 8); }
+    if (news.fresh && mode == NORMAL && !panel.open) { news.fresh = false; newsSay(newsTitle() + L"  \u00B7  " + TL(L"clique para atualizar"), 12); }
+    if (cfg.upd > .5f && news.act == N::IDLE && t >= news.next && news.day != N::today() && mode == NORMAL && !(testing && !newsTest)) newsLook(false);
+}
 // ---------------- vidro em tempo real ----------------
 static void rtSync() {      // a opcao so vale com o app em uso normal: jogo, bateria (se pedido) e modo leve desligam sozinhos
     for (int i = 0; i < MAXB; i++) eyes[i].gap = 1 / std::max(std::min(cfg.rtFps, (float)scr[i].hz), 24.f); bool go = live && cfg.rt > .5f && cfg.shots < .5f && mode == NORMAL && !(cfg.rtBat > .5f && sys.bat && !sys.chg); if (go != rtGo) { rtGo = go; for (int i = 0; i < MAXB; i++) if (scr[i].on) eyes[i].poke(); }
@@ -697,14 +748,14 @@ void Peek::click(int mx, int my, bool mid) {
 }
 static bool relayout = true, wallDirty = true; static double layoutAt = 0;
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    Surface* s = (Surface*)GetWindowLongPtrW(h, GWLP_USERDATA); Island* is = 0; bool pn = s == &panel.s, pk = s == &peek.s; int k = pn ? panel.mon : pk ? peek.mon : 0; if (s) for (int i = 0; i < MAXB; i++) for (Island* q : { &bars[i].dock, &bars[i].stat }) if (s == &q->s) { is = q; k = i; } Use u(k); int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
+    Surface* s = (Surface*)GetWindowLongPtrW(h, GWLP_USERDATA); Island* is = 0; bool pn = s == &panel.s, pk = s == &peek.s, tp = s == &tip.s; int k = tp ? tip.mon : pn ? panel.mon : pk ? peek.mon : 0; if (s) for (int i = 0; i < MAXB; i++) for (Island* q : { &bars[i].dock, &bars[i].stat }) if (s == &q->s) { is = q; k = i; } Use u(k); int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
     switch (m) {
-    case WM_MOUSEACTIVATE: if (is || pk) return MA_NOACTIVATE; break;
-    case WM_SETCURSOR: SetCursor(LoadCursor(0, IDC_ARROW)); return 1;
-    case WM_MOUSEMOVE: { TRACKMOUSEEVENT t{ sizeof t, TME_LEAVE, h, 0 }; TrackMouseEvent(&t); if (is) is->move(x, y); if (pn && panel.open) panel.move(x, y); if (pk && peek.vis) peek.move(x, y); } return 0;
+    case WM_MOUSEACTIVATE: if (is || pk || tp) return MA_NOACTIVATE; break;
+    case WM_SETCURSOR: SetCursor(LoadCursor(0, tp ? IDC_HAND : IDC_ARROW)); return 1;
+    case WM_MOUSEMOVE: { TRACKMOUSEEVENT t{ sizeof t, TME_LEAVE, h, 0 }; TrackMouseEvent(&t); if (tp && tip.until > 0) tip.until = std::max(tip.until, secs() + 4); if (is) is->move(x, y); if (pn && panel.open) panel.move(x, y); if (pk && peek.vis) peek.move(x, y); } return 0;
     case WM_MOUSELEAVE: if (is) is->leave(); if (pn && panel.drag < 0) panel.leave(); if (pk && peek.vis) peek.leave(); return 0;
     case WM_LBUTTONDOWN: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: case WM_LBUTTONDBLCLK: if (is) { is->move(x, y); is->down = is->hot; is->aim(); } if (pn && panel.open && m != WM_MBUTTONDOWN && m != WM_RBUTTONDOWN) panel.down(x, y, false); return 0;
-    case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: if (pk && peek.vis && m != WM_RBUTTONUP) peek.click(x, y, m == WM_MBUTTONUP); if (is) { int d = is->down, n = is->hot; is->down = -1; is->aim(); if (d == n) is->click(n, m == WM_RBUTTONUP, m == WM_MBUTTONUP); } if (pn) { if (m == WM_RBUTTONUP) { int i = panel.at(x, y); if (i >= 0 && panel.it[i].t == P_CELL) panel.down(x, y, true); } panel.up(); } return 0;
+    case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: if (tp && tip.until > 0 && m == WM_LBUTTONUP) { if (news.ver) newsClick(); else newsPage(); return 0; } if (pk && peek.vis && m != WM_RBUTTONUP) peek.click(x, y, m == WM_MBUTTONUP); if (is) { int d = is->down, n = is->hot; is->down = -1; is->aim(); if (d == n) is->click(n, m == WM_RBUTTONUP, m == WM_MBUTTONUP); } if (pn) { if (m == WM_RBUTTONUP) { int i = panel.at(x, y); if (i >= 0 && panel.it[i].t == P_CELL) panel.down(x, y, true); } panel.up(); } return 0;
     case WM_CAPTURECHANGED: if (pn && panel.drag >= 0) { panel.drag = -1; panel.refresh(); } return 0;
     case WM_MOUSEWHEEL: if (pn && panel.open && panel.nav) { static int acc = 0; acc += GET_WHEEL_DELTA_WPARAM(w); if (std::abs(acc) >= 120) { panel.nav(acc > 0 ? -1 : 1); acc = 0; } return 0; } if (is == &B->stat) { POINT p{ x, y }; ScreenToClient(h, &p); B->stat.MX = B->stat.s.x + p.x; int i = B->stat.at(); if (i >= 0 && B->stat.items[i].k == K_VOL) { mon_.dv += GET_WHEEL_DELTA_WPARAM(w) > 0 ? 1 : -1; mon_.poke(); tip.now_(); } } return 0;
     case WM_ACTIVATE: if (pn && LOWORD(w) == WA_INACTIVE) { if (!panel.keep) panel.close(); } else if (pn) SetFocus(h); return 0;
@@ -722,6 +773,7 @@ static LRESULT CALLBACK ctrlProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (msgBar && m == msgBar) { hideReal(); ownIcon(true); return 0; }
     if (msgShow && m == msgShow) { openUi(); return 0; }
     switch (m) {
+    case upd::MSG: newsTold((int)w, (int)l); return 0;
     case WM_APP + 3: { std::unique_ptr<wstring> f((wstring*)l); ui.fileDone(w != 0, *f); } return 0;
     case WM_APP + 4: if (l == WM_LBUTTONUP || l == WM_RBUTTONUP) PostMessageW(h, WM_APP + 5, 0, 0); return 0;
     case WM_APP + 5: if (mode != SLEEP) trayMenu(); return 0;
@@ -815,21 +867,23 @@ static int watchdog(DWORD pid) {   // processo vigia: se o app for encerrado a f
 }
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     HI = hi; if (!wcsncmp(cmd, L"--vigia ", 8)) return watchdog(_wtoi(cmd + 8));
+    if (!wcsncmp(cmd, L"--procurar ", 11)) return upd::look((HWND)(ULONG_PTR)_wcstoui64(cmd + 11, 0, 10));
+    if (!wcsncmp(cmd, L"--atualizar ", 12)) { wchar_t* e; HWND h = (HWND)(ULONG_PTR)_wcstoui64(cmd + 12, &e, 10); DWORD p = wcstoul(e, &e, 10); return upd::apply(h, p, wcstol(e, 0, 10)); }
     const wchar_t* te = _wgetenv(L"ILHAS_TESTE"); testing = te && *te; msgShow = RegisterWindowMessageW(L"IlhasMostrarAjustes");
-    bool quiet = wcsstr(cmd, L"--inicio") != 0; HANDLE mx = CreateMutexW(0, TRUE, L"Local\\IlhasUnica");
+    const bool swapped = wcsstr(cmd, L"--atualizado") != 0, undone = wcsstr(cmd, L"--falhou") != 0; bool quiet = wcsstr(cmd, L"--inicio") != 0 || swapped || undone; HANDLE mx = CreateMutexW(0, TRUE, L"Local\\IlhasUnica");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {      // ja aberto: mostra a janela dele; se for outro arquivo (outra versao), assume o lugar
         HWND o = FindWindowW(L"IlhasControle", 0); DWORD pid = 0; if (o) GetWindowThreadProcessId(o, &pid);
         if (o && lower(exeOf(pid)) == lower(myPath())) { if (!quiet) { AllowSetForegroundWindow(pid); PostMessageW(o, msgShow, 0, 0); } return 0; }
         if (o) PostMessageW(o, WM_CLOSE, 0, 0); DWORD q = WaitForSingleObject(mx, 8000); if (q != WAIT_OBJECT_0 && q != WAIT_ABANDONED) return 0;
     }
-    CoInitializeEx(0, COINIT_APARTMENTTHREADED); Gdiplus::GdiplusStartupInput gi; Gdiplus::GdiplusStartup(&gdip, &gi, 0); loadCfg(); if (!testing) fixAutostart();
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED); Gdiplus::GdiplusStartupInput gi; Gdiplus::GdiplusStartup(&gdip, &gi, 0); loadCfg(); news.load(iniPath().c_str()); news.failed = undone && news.ver; news.next = secs() + (newsTest ? 4 : 60); news.sweepAt = secs() + 15; if (swapped || news.failed) newsNoteAt = secs() + 1.5; if (!testing) fixAutostart();
     WNDCLASSW a{}; a.lpfnWndProc = ctrlProc; a.hInstance = hi; a.lpszClassName = L"IlhasControle"; RegisterClassW(&a); a.lpfnWndProc = wndProc; a.lpszClassName = L"IlhasVidro"; RegisterClassW(&a);
     ctrl = CreateWindowExW(WS_EX_TOOLWINDOW, L"IlhasControle", APP, WS_POPUP, 0, 0, 1, 1, 0, 0, hi, 0); apps.mine = ctrl;
     { MONITORINFO mi{ sizeof mi }; GetMonitorInfoW(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &mi); MON = scr[0].mon = mi.rcMonitor; } live = testing ? _wtoi(te) >= 2 : captureTest(); tip.s.feed = &eyes[0].note; panel.s.feed = &eyes[0].pane; peek.s.feed = &eyes[0].view; a.lpfnWndProc = thumbProc; a.lpszClassName = L"IlhasPrevia"; RegisterClassW(&a);
     tip.s.create(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT); panel.s.create(0); peek.s.create(WS_EX_NOACTIVATE); panel.A.k = 210; panel.A.c = 25;
     if (!testing) { wchar_t e[MAX_PATH]; GetModuleFileNameW(0, e, MAX_PATH); wstring c = L"\"" + wstring(e) + L"\" --vigia " + std::to_wstring(GetCurrentProcessId()); STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{}; if (CreateProcessW(0, &c[0], 0, 0, FALSE, 0, 0, 0, &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); } }
     lastFg = GetForegroundWindow(); doLayout(); relayout = false; apps.srcPx = apps.need(); apps.setPins(); wallDirty = false; syncApps();
-    realBar = Tray::real(); tray.changed = [] { if (panel.open && panel.make && panel.key == K_CHEV * 100000) { size_t c = std::max<size_t>(tray.visible().size(), 1); panel.width = tray.visible().empty() ? 200 : 14 + 42.f * std::min<size_t>(c, 5) + 2; panel.refresh(); } }; tray.start(hi);
+    realBar = Tray::real(); tray.changed = [] { if (panel.open && panel.make && panel.key == K_CHEV * 100000) { panel.width = trayWidth(); panel.refresh(); } }; tray.start(hi);
     msgHook = RegisterWindowMessageW(L"SHELLHOOK"); msgBar = RegisterWindowMessageW(L"TaskbarCreated"); RegisterShellHookWindow(ctrl); hideReal(); ownIcon(true); mon_.start(ctrl, WM_APP + 1); bright.to = ctrl; bright.msg = WM_APP + 6; bt.to = ctrl; bt.msg = WM_APP + 8; mixer.to = ctrl; mixer.msg = WM_APP + 10; if (testing) { mixer.alive = true; auto o = [](const wchar_t* n, const wchar_t* k, int g, bool c) { AudioOut q; q.id = n; q.name = n; q.maker = k; q.kind = g; q.cur = c; mixer.st.outs.push_back(q); }; o(L"Alto-falantes", L"Realtek Audio", G_SPEAKER, true); o(L"Fones de ouvido", L"Fone Bluetooth", G_HEAD, false); o(L"TV", L"NVIDIA High Definition Audio", G_ETH, false); auto a = [](const wchar_t* n, const wchar_t* e, float v) { AppVol q; q.key = q.name = n; q.vol = v; App t; t.exe = e; Apps x; x.iconPx = x.srcPx = px(22); x.zoom = 1; x.loadIcon(t, 0); q.icon = t.src; mixer.st.apps.push_back(q); }; a(L"Navegador", L"C:\\windows\\system32\\winecfg.exe", .8f); a(L"Jogo", L"C:\\windows\\system32\\winemine.exe", .45f); AppVol z; z.key = L"sistema"; z.name = TL(L"Sons do sistema"); z.vol = 1; mixer.st.apps.push_back(z); } if (testing) { bright.pct = 65; bt.alive = true; bt.st.radio = 1; auto d = [](const wchar_t* n, int k, bool on, bool au, int b) { BtDev q; q.name = n; q.kind = k; q.on = on; q.audio = au; q.bat = b; q.box.Data1 = k + 1; bt.st.devs.push_back(q); }; d(L"Fone de ouvido", G_HEAD, true, true, 80); d(L"Mouse sem fio", G_MOUSE, true, false, 15); d(L"Controle", G_PAD, false, false, -1); d(L"Caixa de som da sala", G_SPEAKER, false, true, -1); d(L"Teclado", G_KEY, false, false, -1); } else { bright.refresh(); bt.wake(); }
     HKEY tk = 0; HANDLE ev = CreateEventW(0, TRUE, FALSE, 0); auto watch = [&] { if (tk) RegNotifyChangeKeyValue(tk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, ev, TRUE); }; RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", 0, KEY_NOTIFY, &tk); watch();
     vector<HWINEVENTHOOK> hooks; for (auto e : { EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND }) hooks.push_back(SetWinEventHook(e, e, 0, onEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS));
@@ -840,7 +894,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
         double t = secs(); float dt = std::min(t - last, .05); last = t; ULONGLONG n = now(); wakeT = t + 30;
         if (t >= slowAt) {      // rede de seguranca; no dia a dia quem acorda o app sao os avisos do Windows
             HWND f = GetForegroundWindow(); DWORD p = 0; if (f) GetWindowThreadProcessId(f, &p); if (f != lastFg && (p != GetCurrentProcessId() || f == uiWnd)) { lastFg = f; if (!refreshAt) refreshAt = n; }
-            setMode(detect()); rtSync(); slowAt = t + (mode == SLEEP ? 4.f : 2.5f); hideReal();
+            setMode(detect()); newsTick(t); rtSync(); slowAt = t + (mode == SLEEP ? 4.f : 2.5f); if (news.act == upd::State::SWAP && mode != SLEEP) slowAt = t + .3; hideReal();
             if (!testing && mode != SLEEP) { static int k = 0; static const float at[] = { 4, 10, 20, 40, 75, 120, 240 }; bool go = chaseAt && n >= chaseAt; if (k < 7 && t >= at[k]) { while (k < 7 && t >= at[k]) k++; go = true; } if (go) { chaseAt = 0; tray.chase(); } }      // ao ligar o PC os outros programas vao abrindo aos poucos
             if (mode != SLEEP) {
                 for (int i = 0; i < MAXB; i++) if (scr[i].on && !relayout && scaleOf(scr[i].hm) != scr[i].S && !scr[i].asleep) { relayout = true; layoutAt = t + .4f; }      // escala mudada so em um dos monitores
@@ -860,6 +914,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
         }
         if (panel.open && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) panel.dismiss();
         each([&] { if (demoT > t) { B->dock.show(true); wakeAt(demoT); } else if (B->dock.demo) B->dock.show(false); }, true); if (panel.open != wasOpen) { wasOpen = panel.open; if (panel.open) peek.hide(); if (!panel.open || panel.key != QUICK) { bt.show(false); mixer.show(false); } each([] { B->dock.aim(); B->stat.aim(); B->dock.dirty = B->stat.dirty = true; }, true); }
+        if (tip.until > 0) { if (t >= tip.until) tip.hide(); else wakeAt(tip.until); }
         if (ui.h && ui.statusT > 0) { if (t > ui.statusT) { ui.statusT = 0; ui.redraw(); } else wakeAt(ui.statusT + .02f); }
         each([] { if (scr[BI].ink != (B->stat.s.dark.t > .5f)) syncStatHere(); }, true); if (btWait && panel.open && panel.key == QUICK) { if (t >= btAt) { btAt = t + 1.5f; panel.refresh(); } wakeAt(btAt); }
         if (brightAt > 0) { if (t >= brightAt) { brightAt = 0; if (!testing) bright.refresh(); } else wakeAt(brightAt); }
@@ -875,5 +930,6 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
             float w = wakeT - secs(); SYSTEMTIME st; GetLocalTime(&st); w = std::min(w, 60.02f - st.wSecond - st.wMilliseconds / 1000.f); if (w <= 60.02f && st.wMinute != lastMin) { slowAt = 0; w = 0; } if (w > 0) MsgWaitForMultipleObjectsEx(1, &ev, (DWORD)std::max(1.f, w * 1000), QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
     }
     for (auto h : hooks) if (h) UnhookWinEvent(h); for (auto h : showHooks) if (h) UnhookWinEvent(h);
-    each([] { ShowWindow(B->dock.s.h, SW_HIDE); ShowWindow(B->stat.s.h, SW_HIDE); }); ownIcon(false); DeregisterShellHookWindow(ctrl); mon_.stop(); for (auto& q : scr) if (q.reg) { APPBARDATA b{}; b.cbSize = sizeof b; b.hWnd = q.aux; SHAppBarMessage(ABM_REMOVE, &b); } tray.stop(); if (!testing) restoreBar(); saveCfg(); CloseHandle(mx); ExitProcess(0);
+    if (news.act != upd::State::SWAP) each([] { ShowWindow(B->dock.s.h, SW_HIDE); ShowWindow(B->stat.s.h, SW_HIDE); });      // trocando de versao: as ilhas ficam na tela ate o ultimo instante
+    ownIcon(false); DeregisterShellHookWindow(ctrl); mon_.stop(); for (auto& q : scr) if (q.reg) { APPBARDATA b{}; b.cbSize = sizeof b; b.hWnd = q.aux; SHAppBarMessage(ABM_REMOVE, &b); } tray.stop(); if (!testing) restoreBar(); saveCfg(); CloseHandle(mx); ExitProcess(news.act == upd::State::SWAP ? upd::LEAVE : 0);
 }

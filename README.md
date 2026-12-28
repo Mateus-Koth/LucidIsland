@@ -8,7 +8,7 @@
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-2f7df6?style=flat-square)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-6a5cf5?style=flat-square)
-![Single 1.5 MB file](https://img.shields.io/badge/single_file-1.5_MB-a35bf0?style=flat-square)
+![Single 0.9 MB file](https://img.shields.io/badge/single_file-0.9_MB-a35bf0?style=flat-square)
 ![No installer](https://img.shields.io/badge/installer-none-e0569b?style=flat-square)
 
 [**Download**](../../releases/latest) · [What's new](#whats-new) · [Features](#features) · [Mouse shortcuts](#mouse-shortcuts) · [FAQ](#faq) · [Security](SECURITY.md) · [Build](#build)
@@ -34,7 +34,11 @@ To open it together with Windows, turn on **Start with Windows** in the **System
 
 ## What's new
 
-**Version 2.2** brings a [calendar](#glass-calendar) made of the same glass and [islands on every monitor](#islands-on-every-monitor). It also fixes tray icons that went missing when the computer started, and animations that got choppy when the app stayed open for days. The full list is in the [release notes](../../releases/latest).
+**Version 2.3** tells you when there is a new version, and [updates itself when you click](#one-click-updates). The app is also 40% smaller. The full list is in the [release notes](../../releases/latest).
+
+<img src="docs/update.gif" width="100%" alt="A small notice says that version 2.4.0 is available. One click, it downloads, the islands reopen and the notice says Updated to version 2.4.0.">
+
+**Version 2.2** brought the [glass calendar](#glass-calendar) and [islands on every monitor](#islands-on-every-monitor).
 
 ## Features
 
@@ -121,11 +125,32 @@ Hover over an open app and see its windows before you pick one. Click a window t
 
 Every change shows up right away and is saved.
 
+### One-click updates
+
+<table>
+<tr>
+<td width="50%"><img src="docs/update-tray.png" alt="The tray panel with a row that says Version 2.4.0 is available, click to update. The tray arrow has a blue dot."></td>
+<td width="50%" valign="top">
+
+**No nagging.** When a new version comes out you get one small notice, and a blue dot stays on the tray arrow until you update.
+
+**One click.** LucidIsland downloads the new version, checks the file, takes the place of the old one and reopens. Your settings stay as they are.
+
+**Never during a game.** It does not check or restart while something is in full screen.
+
+**A way back.** If the new version does not open, the one you had comes back by itself.
+
+</td>
+</tr>
+</table>
+
+You can turn the notices off, or check whenever you want, in the **System** tab. If you have version 2.2.1 or older, download 2.3 [by hand](#download) once. From then on it is one click.
+
 ### Made for gaming
 
 LucidIsland notices what is on your screen and uses only what it needs.
 
-<img src="docs/settings-system.png" width="100%" alt="System tab, with the language, real-time glass, frames per second, battery saving and Lite mode">
+<img src="docs/settings-system.png" width="100%" alt="System tab, with updates, real-time glass, frames per second, battery saving and Lite mode">
 
 | Situation | What it does |
 | --- | --- |
@@ -181,7 +206,7 @@ The glass needs to see what is behind it, so the islands are left out of every s
 <summary><b>Does it send any of my data?</b></summary>
 <br>
 
-No. LucidIsland does not connect to the internet. Your settings stay on your computer.
+No. Once a day LucidIsland asks GitHub for the number of the latest version, and it sends nothing about you or your computer. As with any website, GitHub can see your IP address. You can turn this off in the System tab, and then it does not connect to the internet unless you click **Check now** or update. Your settings stay on your computer.
 
 </details>
 
@@ -226,6 +251,7 @@ flowchart LR
 | `ui.h` | Settings window |
 | `lang.h` | Text in every language |
 | `cfg.h` | Settings and ready-made styles |
+| `update.h` | New version notice and one-click update |
 | `peek.h` | Window previews |
 | `mix.h` | Sound output and per-app volume |
 | `bt.h` | Bluetooth |

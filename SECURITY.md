@@ -33,6 +33,13 @@ Get-FileHash LucidIsland.exe
 ## What the app does on your PC
 
 - It runs as a normal user and never asks for administrator rights.
-- It does not connect to the internet and has no updater or telemetry.
+- It connects only to GitHub, always over HTTPS: once a day to ask for the number of the latest version, and to download that version when you click to update. It sends nothing about you or your PC, although GitHub can see your IP address, as any website can. You can turn the daily check off in the **System** tab. There is no telemetry.
+- It never installs anything without your click.
 - It reads the screen only to draw the glass. Nothing is saved or sent.
-- It writes only to `%APPDATA%\LucidIsland` and, if you turn on **Start with Windows**, to one value in the `Run` key of your own user in the registry.
+- It writes only to `%APPDATA%\LucidIsland` and, if you turn on **Start with Windows**, to one value in the `Run` key of your own user in the registry. During an update it also replaces its own `.exe`, using two temporary files next to it.
+
+## How updates are checked
+
+When you click to update, LucidIsland downloads `LucidIsland.exe` from the releases of this repository. It only accepts the file if it matches `SHA256SUMS.txt` from the same release and really is the version that was announced, newer than yours. Otherwise the file is thrown away and nothing changes. If the new version does not open, the previous one is put back.
+
+This protects you from damaged or incomplete downloads. To also confirm that a file was built by GitHub from the public source code, use the `gh attestation verify` command above.

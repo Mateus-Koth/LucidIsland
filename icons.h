@@ -91,7 +91,7 @@ inline void text(Gdiplus::Graphics& g, const wstring& t, float px, bool semi, Gd
     sf.SetAlignment((Gdiplus::StringAlignment)align); sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     Gdiplus::SolidBrush b(Canvas::wh(a)); g.DrawString(t.c_str(), -1, &f, box, &sf, &b);
 }
-enum Glyph { G_HEAD, G_MOUSE, G_KEY, G_PAD, G_PHONE, G_SPEAKER, G_WATCH, G_DEVICE, G_GRID, G_SUN, G_CHEVRON, G_WIFI, G_ETH, G_NONET, G_VOL, G_BAT };
+enum Glyph { G_HEAD, G_MOUSE, G_KEY, G_PAD, G_PHONE, G_SPEAKER, G_WATCH, G_DEVICE, G_GRID, G_SUN, G_CHEVRON, G_WIFI, G_ETH, G_NONET, G_VOL, G_BAT, G_DOWN };
 // lado = 24 unidades; v e w = nivel/estado
 inline Sprite glyph1(Glyph id, float dip, float scale, float v, int st) {
     using namespace Gdiplus;
@@ -107,6 +107,7 @@ inline Sprite glyph1(Glyph id, float dip, float scale, float v, int st) {
     case G_PHONE: { GraphicsPath p; roundPath(p, 6.4f, 2.6f, 11.2f, 18.8f, 2.8f); g.DrawPath(pen(2, 1).get(), &p); g.DrawLine(pen(1.9f, 1).get(), 10.6f, 17.9f, 13.4f, 17.9f); } break;
     case G_SPEAKER: { GraphicsPath p; roundPath(p, 5.4f, 2.8f, 13.2f, 18.4f, 3); g.DrawPath(pen(2, 1).get(), &p); g.DrawEllipse(pen(1.9f, 1).get(), 8.6f, 10.6f, 6.8f, 6.8f); g.FillEllipse(&w, 10.8f, 5.4f, 2.4f, 2.4f); } break;
     case G_WATCH: { GraphicsPath p; roundPath(p, 6, 6, 12, 12, 3.6f); g.DrawPath(pen(2, 1).get(), &p); g.DrawLine(pen(2.6f, 1).get(), 9.4f, 2.7f, 14.6f, 2.7f); g.DrawLine(pen(2.6f, 1).get(), 9.4f, 21.3f, 14.6f, 21.3f); g.DrawLine(pen(1.7f, 1).get(), 12.f, 9.4f, 12.f, 12.3f); g.DrawLine(pen(1.7f, 1).get(), 12.f, 12.3f, 14.f, 13.2f); } break;
+    case G_DOWN: { PointF z[] = { { 6.8f, 11.2f }, { 12.f, 16.4f }, { 17.2f, 11.2f } }; g.DrawLine(pen(2.3f, 1).get(), 12.f, 4.f, 12.f, 15.8f); g.DrawLines(pen(2.3f, 1).get(), z, 3); g.DrawLine(pen(2.3f, 1).get(), 6.f, 20.4f, 18.f, 20.4f); } break;
     case G_DEVICE: g.FillEllipse(&w, 10.f, 10.f, 4.f, 4.f); g.DrawArc(pen(2, 1).get(), 6.f, 6.f, 12.f, 12.f, -50, 100); g.DrawArc(pen(2, 1).get(), 6.f, 6.f, 12.f, 12.f, 130, 100); g.DrawArc(pen(2, 1).get(), 2.f, 2.f, 20.f, 20.f, -46, 92); g.DrawArc(pen(2, 1).get(), 2.f, 2.f, 20.f, 20.f, 134, 92); break;
     case G_SUN: g.DrawEllipse(pen(2.1f, 1).get(), 7.6f, 7.6f, 8.8f, 8.8f); for (int i = 0; i < 8; i++) { float a = i * .7853982f, c1 = std::cos(a), s1 = std::sin(a); g.DrawLine(pen(2.1f, 1).get(), 12 + 7.6f * c1, 12 + 7.6f * s1, 12 + 9.8f * c1, 12 + 9.8f * s1); } break;
     case G_CHEVRON: { PointF p[] = { { 5.5f, 15.2f }, { 12, 8.8f }, { 18.5f, 15.2f } }; g.DrawLines(pen(2.5f, 1).get(), p, 3); } break;

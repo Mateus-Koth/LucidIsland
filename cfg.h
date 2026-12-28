@@ -9,6 +9,7 @@ struct Cfg {
     float rt = 0, rtFps = 500, rtBat = 1, rtBack = 0;      // vidro em tempo real: ligado, quadros por segundo (500 = o maximo da tela) e so na tomada
     float peek = 1, peekSize = 1, peekWait = .35f, outs = 1, mix = 1;                                    // previa das janelas e painel de som
     float cal = 1, week = 0, mons = 1, monApps = 0;      // calendario proprio, primeiro dia da semana (0 regiao, 1 domingo, 2 segunda), outros monitores (0 nada, 1 tudo, 2 so apps, 3 so a hora) e apps de cada tela (0 todos, 1 so os dela)
+    float upd = 1;                             // avisar quando sair versao nova
     float aut = 0, autoBy = 0, dayAt = 7, nightAt = 18.5f, dayP = 200, nightP = 5, tint = .6f, autoLast = -1;   // estilo automatico: 0 desligado, 1 dia e noite, 2 papel de parede
 };
 enum { SYSTEM, MINE, LOOK };      // LOOK: aparencia (estilos prontos); MINE: tambem entra nas predefinicoes da pessoa; SYSTEM: so neste computador
@@ -22,6 +23,7 @@ static const Field FIELDS[] = {
     { L"capturas", &Cfg::shots, 0, 1, SYSTEM }, { L"leve", &Cfg::lite, 0, 1, SYSTEM }, { L"idioma", &Cfg::lang, 0, 3, SYSTEM }, { L"tempo_real", &Cfg::rt, 0, 1, SYSTEM }, { L"tempo_real_fps", &Cfg::rtFps, 30, 500, SYSTEM }, { L"tempo_real_tomada", &Cfg::rtBat, 0, 1, SYSTEM }, { L"tempo_real_volta", &Cfg::rtBack, 0, 1, SYSTEM },
     { L"previa", &Cfg::peek, 0, 1, SYSTEM }, { L"previa_tamanho", &Cfg::peekSize, .7f, 1.6f, SYSTEM }, { L"previa_espera", &Cfg::peekWait, .1f, 1, SYSTEM }, { L"som_saida", &Cfg::outs, 0, 1, SYSTEM }, { L"som_apps", &Cfg::mix, 0, 1, SYSTEM },
     { L"calendario", &Cfg::cal, 0, 1, SYSTEM }, { L"semana", &Cfg::week, 0, 2, SYSTEM }, { L"monitores", &Cfg::mons, 0, 3, SYSTEM }, { L"monitores_apps", &Cfg::monApps, 0, 1, SYSTEM },
+    { L"atualizar", &Cfg::upd, 0, 1, SYSTEM },
     { L"auto", &Cfg::aut, 0, 2, SYSTEM }, { L"auto_por", &Cfg::autoBy, 0, 1, SYSTEM }, { L"auto_dia", &Cfg::dayAt, 0, 23.5f, SYSTEM }, { L"auto_noite", &Cfg::nightAt, 0, 23.5f, SYSTEM }, { L"auto_estilo_dia", &Cfg::dayP, 0, 200, SYSTEM }, { L"auto_estilo_noite", &Cfg::nightP, 0, 200, SYSTEM }, { L"auto_cor", &Cfg::tint, 0, 1, SYSTEM }, { L"auto_ultimo", &Cfg::autoLast, -1, 1, SYSTEM } };
 struct Preset { const wchar_t* name; void (*f)(Cfg&); };
 static const Preset PRESETS[] = {
