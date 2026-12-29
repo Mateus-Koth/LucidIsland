@@ -1,20 +1,30 @@
+## New in 2.4
+
+- **Music island.** When a song starts, a drop of glass comes out of the right island and becomes a new one, with the cover, the name and moving bars. Move the mouse over it to see the artist, the position and the buttons. It works with Spotify, browsers and other apps, and it goes away when the music stops.
+- **Choose the animation.** The drop can **stretch** until it breaks free or **jump** out and splash into place. You can also have the island just appear.
+- **YouTube videos stay out.** YouTube Music still shows. You can turn this off in the **Items** tab.
+- **Drag to reorder.** Hold an app and drag it to its new place.
+- **Pin and unpin.** Right-click an open app and choose **Pin to taskbar**. This changes only LucidIsland.
+- **Styles on your own wallpaper.** Point at a style to see it on your screen before you choose. It works with Wallpaper Engine.
+- **LucidIsland in the Start menu.** Right-click it there to pin it to Start or to the taskbar. If you delete the shortcut, it does not come back.
+
+## Better
+
+- The quick panel lists only the devices that are connected now. The others are behind an arrow.
+- The brightness slider shows only on a screen whose brightness Windows can change.
+- The wired network has its own icon, with a cable next to the monitor.
+- Two tabs less in the settings. **Automatic** is now in **Glass and color**, and **Monitors** is in **System**.
+- Lighter: in our tests the glass is about 4 times faster to draw. With nothing happening, the app uses as little as before.
+
 ## Fixed
 
-- **One-click updates now reopen the app.** In version 2.3.0, on some computers, LucidIsland closed to update but did not install the new version or open again. The hand-over between the old and the new version was rebuilt, and if anything interrupts it, the app comes back by itself.
-- After an update, LucidIsland could run with a lower priority until it was opened again.
+- Some programs were missing from the tray, such as the Opera assistant and **Safely remove hardware**.
+- Window previews flickered when the mouse moved over the icon.
 
-## New in 2.3
+## How to update
 
-- **LucidIsland tells you when there is a new version.** You get one small notice above the tray arrow, and a blue dot stays there until you update.
-- **One-click updates.** Click the notice, or the new row in the tray panel or in the right-click menu. LucidIsland downloads the new version, checks the file, takes the place of the old one and reopens. Your settings stay as they are.
-- **Never during a game.** It does not check or restart while something is in full screen.
-- **You are in control.** In the **System** tab you can turn the notices off or check for a new version whenever you want.
-- **40% smaller.** The app went from 1.5 MB to 0.9 MB, with no feature removed.
+**If you have 2.3.1,** wait for the notice above the tray arrow and click it. You can also go to **System** and click **Check now**.
 
-## How to update to this version
-
-**If you have 2.3.0 or older, do it by hand one last time:** download `LucidIsland.exe` below and open it. It closes the old version and takes its place, and you can then delete the old file. From here on, updating takes one click.
-
-To find out about new versions, the app asks GitHub for the latest version number once a day. It sends nothing about you or your PC. The details are in the [security page](https://github.com/koth-ia/LucidIsland/blob/main/SECURITY.md).
+**If you have an older version,** download `LucidIsland.exe` below and open it. It closes the old version and takes its place, and you can then delete the old file.
 
 The app is not digitally signed, so Windows may show a warning the first time. You can [check that your download is genuine](https://github.com/koth-ia/LucidIsland/blob/main/SECURITY.md#checking-your-download).
