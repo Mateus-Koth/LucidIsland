@@ -47,7 +47,7 @@ Also new in 2.4:
 - The [quick panel](#everything-in-one-panel) lists only the devices that are connected now.
 - The glass is about 4 times faster to draw in our tests, so the app is lighter.
 
-The full list is in the [release notes](../../releases/latest).
+**Version 2.4.1** looks for updates at the new address of this project. The full list of changes is in the [releases](../../releases).
 
 **Version 2.3** added [one-click updates](#one-click-updates).
 

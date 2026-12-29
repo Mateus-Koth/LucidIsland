@@ -7,7 +7,7 @@ namespace upd {
 #ifdef UPD_TEST
 static const wchar_t* REPO = UPD_TEST;      // so nos testes: servidor local
 #else
-static const wchar_t* REPO = L"https://github.com/koth-ia/LucidIsland/releases/";
+static const wchar_t* REPO = L"https://github.com/Mateus-Koth/LucidIsland/releases/";
 #endif
 enum { MSG = WM_APP + 13 };
 static const wchar_t *NEU = L".lucid-new", *OLD_ = L".lucid-old";      // nomes so nossos, ao lado do .exe, e so durante a troca
