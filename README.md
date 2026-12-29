@@ -8,7 +8,7 @@
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-2f7df6?style=flat-square)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-6a5cf5?style=flat-square)
-![Single 0.9 MB file](https://img.shields.io/badge/single_file-0.9_MB-a35bf0?style=flat-square)
+![Single 1.1 MB file](https://img.shields.io/badge/single_file-1.1_MB-a35bf0?style=flat-square)
 ![No installer](https://img.shields.io/badge/installer-none-e0569b?style=flat-square)
 
 [**Download**](../../releases/latest) · [What's new](#whats-new) · [Features](#features) · [Mouse shortcuts](#mouse-shortcuts) · [FAQ](#faq) · [Security](SECURITY.md) · [Build](#build)
@@ -17,7 +17,7 @@
 
 </div>
 
-LucidIsland puts two floating islands where your taskbar used to be. The one in the middle holds your apps. The one on the right holds the tray, network, volume, battery, time and date. The glass really bends and blurs whatever is behind it, and changes along with it.
+LucidIsland puts two floating islands where your taskbar used to be. The one in the middle holds your apps. The one on the right holds the tray, network, volume, battery, time and date. When music plays, a third one comes out of it. The glass really bends and blurs whatever is behind it, and changes along with it.
 
 Your original taskbar is never modified, only hidden. Close LucidIsland and it comes back.
 
@@ -29,18 +29,64 @@ Your original taskbar is never modified, only hidden. Close LucidIsland and it c
 
 To open it together with Windows, turn on **Start with Windows** in the **System** tab of that window.
 
+LucidIsland also shows up in your Start menu. Right-click it there to pin it to Start or to the taskbar, like any other app.
+
 > [!NOTE]
 > The app is not digitally signed, so Windows may say it does not recognize it. You can [check that your download is genuine](SECURITY.md#checking-your-download) or [build it yourself](#build).
 
 ## What's new
 
-**Version 2.3** tells you when there is a new version, and [updates itself when you click](#one-click-updates). The app is also 40% smaller. The full list is in the [release notes](../../releases/latest).
+**Version 2.4** brings music to the islands. When a song starts, a drop of glass comes out of the right island and becomes the [music island](#music-island).
 
-<img src="docs/update.gif" width="100%" alt="A small notice says that version 2.4.0 is available. One click, it downloads, the islands reopen and the notice says Updated to version 2.4.0.">
+<img src="docs/music-stretch.gif" width="100%" alt="A drop of glass stretches out of the right island, breaks free and becomes a new island with the album cover and the name of the song. When the music stops, it goes back in.">
+
+Also new in 2.4:
+
+- [Drag the icons](#your-apps-in-your-order) to put your apps in the order you want, and pin or unpin them with a right click.
+- The [styles](#eight-ready-made-styles) are shown on your own wallpaper before you choose one.
+- The [quick panel](#everything-in-one-panel) lists only the devices that are connected now.
+- The glass is about 4 times faster to draw in our tests, so the app is lighter.
+
+The full list is in the [release notes](../../releases/latest).
+
+**Version 2.3** added [one-click updates](#one-click-updates).
 
 **Version 2.2** brought the [glass calendar](#glass-calendar) and [islands on every monitor](#islands-on-every-monitor).
 
 ## Features
+
+### Music island
+
+Play something and the island shows the cover, the name and small bars that move while it plays. Move the mouse over it to see the artist, the position and the buttons.
+
+<img src="docs/music-player.png" width="100%" alt="The music island open, with the cover, the song High tide by The Lighthouses, the previous, pause and next buttons and the position bar">
+
+It works with Spotify, browsers and any other app that tells Windows what it is playing. When the music stops, the island goes away by itself. YouTube videos are left out, so an episode does not take up your bar, and YouTube Music still shows. You can turn that off.
+
+You choose how the island appears:
+
+<table>
+<tr>
+<td width="50%"><img src="docs/music-stretch.gif" alt="The drop stretches out of the island and breaks free"></td>
+<td width="50%"><img src="docs/music-jump.gif" alt="The drop jumps out of the island, falls next to it and splashes"></td>
+</tr>
+<tr>
+<td valign="top"><b>Stretch.</b> The drop pulls away from the glass until it breaks free.</td>
+<td valign="top"><b>Jump.</b> The drop jumps out, falls and splashes into place.</td>
+</tr>
+</table>
+
+The options are in the **Items** tab. There you can also skip the animation, keep the music inside the right island or turn it off.
+
+<img src="docs/settings-music.png" width="100%" alt="Items tab, with the music options: where it goes, how it starts, moving bars and hiding YouTube">
+
+### Your apps, in your order
+
+Hold an app and drag it to its new place. The others make room for it. Press <kbd>Esc</kbd> to give up halfway.
+
+<img src="docs/reorder.gif" width="100%" alt="The music icon is dragged from the middle of the island to the first place and then back">
+
+Right-click an open app and choose **Pin to taskbar** to keep it on the island. This changes only LucidIsland. The Windows taskbar stays as it was, and in the **Icons and mouse** tab you can go back to its order.
 
 ### Glass calendar
 
@@ -65,7 +111,7 @@ Your Windows notifications are still one click away, at the bottom of the calend
 
 <img src="docs/two-monitors.png" width="100%" alt="Two monitors side by side, each with its own pair of islands">
 
-Plug in another monitor and it gets its own islands, sized for that screen. In the **Monitors** tab you can choose everything, only the apps or only the clock, and whether each screen lists every app or just the ones open on it. If a game takes over one monitor, the islands on the other keep working.
+Plug in another monitor and it gets its own islands, sized for that screen. In the **System** tab you can choose everything, only the apps or only the clock, and whether each screen lists every app or just the ones open on it. If a game takes over one monitor, the islands on the other keep working.
 
 ### Live window previews
 
@@ -77,16 +123,20 @@ Hover over an open app and see its windows before you pick one. Click a window t
 
 <table>
 <tr>
-<td width="50%"><img src="docs/quick-panel.png" alt="Panel with network, Bluetooth, devices, volume, brightness and battery"></td>
+<td width="50%"><img src="docs/quick-panel.png" alt="Panel with network, Bluetooth, two connected devices, a row for three available devices, volume, brightness and battery"></td>
 <td width="50%"><img src="docs/sound.png" alt="Sound page with three outputs and the volume of each app"></td>
 </tr>
 <tr>
-<td valign="top"><b>Quick panel.</b> Network, Bluetooth with the battery level of your devices, volume, brightness and battery. One click connects your headphones.</td>
+<td valign="top"><b>Quick panel.</b> Network, volume, brightness, battery and the Bluetooth devices that are connected now, with their battery level. Click the arrow to see the others, and click your headphones to connect them. Brightness only shows on a screen whose brightness Windows can change.</td>
 <td valign="top"><b>Sound.</b> Switch between speakers, headphones and TV, and set the volume of each app separately. Click an app's icon to mute it.</td>
 </tr>
 </table>
 
 ### Eight ready-made styles
+
+Point at a style and see it on your own wallpaper, with your own apps, before you choose. It works with Wallpaper Engine too.
+
+<img src="docs/settings-styles.png" width="100%" alt="Styles tab. A large preview shows the bottom of the screen with the Night style on the wallpaper in use, above the eight ready-made styles.">
 
 <table>
 <tr>
@@ -112,7 +162,7 @@ Hover over an open app and see its windows before you pick one. Click a window t
 <table>
 <tr>
 <td width="50%"><img src="docs/settings-glass.png" alt="Glass and color tab, with transparency, blur, refraction, edge shine, shadow and colors"></td>
-<td width="50%"><img src="docs/settings-automatic.png" alt="Automatic tab, with one style for the day and another for the night"></td>
+<td width="50%"><img src="docs/settings-automatic.png" alt="The Automatic section of the same tab, with one style for the day and another for the night"></td>
 </tr>
 </table>
 
@@ -120,12 +170,14 @@ Hover over an open app and see its windows before you pick one. Click a window t
 - **Icons:** size, spacing and how much they grow under the mouse, up to 300%.
 - **Items:** show only what you use on each island.
 - **Presets:** save up to 8 looks of your own. You can export one to a `.lucid` file and send it to a friend.
-- **Automatic:** one style for the day and another for the night, or glass that takes the color of your wallpaper.
+- **Automatic:** one style for the day and another for the night, or glass that takes the color of your wallpaper. It is at the end of the **Glass and color** tab.
 - **Languages:** English, Portuguese and French. It starts in the language of your Windows, and you can change it at any time.
 
 Every change shows up right away and is saved.
 
 ### One-click updates
+
+<img src="docs/update.gif" width="100%" alt="A small notice says that a new version is available. One click, it downloads, the islands reopen and the notice says it was updated.">
 
 <table>
 <tr>
@@ -150,7 +202,7 @@ You can turn the notices off, or check whenever you want, in the **System** tab.
 
 LucidIsland notices what is on your screen and uses only what it needs.
 
-<img src="docs/settings-system.png" width="100%" alt="System tab, with updates, real-time glass, frames per second, battery saving and Lite mode">
+<img src="docs/settings-system.png" width="100%" alt="System tab, with monitors, updates, real-time glass and Lite mode">
 
 | Situation | What it does |
 | --- | --- |
@@ -158,6 +210,7 @@ LucidIsland notices what is on your screen and uses only what it needs.
 | Real-time glass (optional) | Follows the windows that pass behind the bar at the speed you choose, up to your display's maximum |
 | Windowed game, or Lite mode turned on | Freezes the glass and limits animations to 60 frames per second |
 | Full-screen game | Disappears from that monitor, stops drawing there and gives memory back |
+| Music playing | The bars move on their own, without redrawing the island. They stay still during games |
 
 Real-time glass is in the **System** tab and starts turned off. It only works while something is moving behind the bar, and it can pause by itself when your laptop is on battery.
 
@@ -169,8 +222,10 @@ In our tests, with a full-screen program open, it used less than 10 ms of proces
 | --- | --- | --- |
 | App | Click | Opens it, brings it to the front or minimizes it |
 | App | Middle click, or <kbd>Shift</kbd> + click | Opens another window |
-| App | Right click | Lists its windows, opens another one or closes them |
+| App | Drag | Moves it to another place |
+| App | Right click | Lists its windows, opens another one, closes them, pins or unpins the app |
 | Thumbnail | Middle click | Closes the window |
+| Music island | Middle click | Plays or pauses |
 | Volume | Middle click | Mutes or unmutes |
 | Time | Click | Opens the calendar |
 | Calendar | Mouse wheel, or <kbd>←</kbd> <kbd>→</kbd> | Changes the month |
@@ -190,7 +245,7 @@ Right-click the island on the right and choose **Quit LucidIsland**. The Windows
 <summary><b>How do I remove it completely?</b></summary>
 <br>
 
-Turn off **Start with Windows** in the System tab, quit LucidIsland and delete the `.exe`. Your settings are in `%APPDATA%\LucidIsland`, and you can delete that folder too. If you used a version from when the app was called Ilhas, there is also an old copy in `%APPDATA%\Ilhas`.
+Turn off **Start with Windows** in the System tab, quit LucidIsland and delete the `.exe`. Delete the shortcut in the Start menu too: right-click it and choose **Open file location**. Your settings are in `%APPDATA%\LucidIsland`, and you can delete that folder too. If you used a version from when the app was called Ilhas, there is also an old copy in `%APPDATA%\Ilhas`.
 
 </details>
 
@@ -206,7 +261,7 @@ The glass needs to see what is behind it, so the islands are left out of every s
 <summary><b>Does it send any of my data?</b></summary>
 <br>
 
-No. Once a day LucidIsland asks GitHub for the number of the latest version, and it sends nothing about you or your computer. As with any website, GitHub can see your IP address. You can turn this off in the System tab, and then it does not connect to the internet unless you click **Check now** or update. Your settings stay on your computer.
+No. Once a day LucidIsland asks GitHub for the number of the latest version, and it sends nothing about you or your computer. As with any website, GitHub can see your IP address. You can turn this off in the System tab, and then it does not connect to the internet unless you click **Check now** or update. Your settings stay on your computer. The name of the song comes from Windows and goes no further than your screen.
 
 </details>
 
@@ -215,6 +270,7 @@ No. Once a day LucidIsland asks GitHub for the number of the latest version, and
 <br>
 
 - The islands always sit at the bottom of the screen.
+- The music island and the drop show only on the main monitor.
 - On a second monitor, the Start button opens the Start menu wherever Windows decides, which may be the main display.
 - Switching the sound output relies on an internal part of Windows that has no official documentation. A Windows update could break it.
 
@@ -248,6 +304,8 @@ flowchart LR
 | --- | --- |
 | `main.cpp` | Islands, monitors, panels, calendar, automatic style and main loop |
 | `glass.cpp`, `glass.h` | Glass engine |
+| `music.h`, `player.h`, `gota.h` | What is playing, the music island and the drop animations |
+| `scene.h` | Your wallpaper behind the style previews |
 | `ui.h` | Settings window |
 | `lang.h` | Text in every language |
 | `cfg.h` | Settings and ready-made styles |
@@ -257,7 +315,7 @@ flowchart LR
 | `bt.h` | Bluetooth |
 | `dup.h` | GPU screen capture, used by real-time glass |
 | `sys.h` | Network, volume, brightness and battery |
-| `apps.h`, `tray.h` | Pinned apps, open windows and tray |
+| `apps.h`, `tray.h` | Pinned apps, their order, open windows and tray |
 | `text.h`, `icons.h`, `common.h` | Text, drawings and shared helpers |
 
 </details>

@@ -36,7 +36,10 @@ Get-FileHash LucidIsland.exe
 - It connects only to GitHub, always over HTTPS: once a day to ask for the number of the latest version, and to download that version when you click to update. It sends nothing about you or your PC, although GitHub can see your IP address, as any website can. You can turn the daily check off in the **System** tab. There is no telemetry.
 - It never installs anything without your click.
 - It reads the screen only to draw the glass. Nothing is saved or sent.
-- It writes only to `%APPDATA%\LucidIsland` and, if you turn on **Start with Windows**, to one value in the `Run` key of your own user in the registry. During an update it also replaces its own `.exe`, using two temporary files next to it.
+- It asks Windows what is playing to show the music island, and looks at the titles of the open browser windows to leave YouTube videos out. Nothing is saved or sent. You can turn music off in the **Items** tab, and then none of this runs.
+- It reads your wallpaper file to draw the glass when it cannot read the screen, and to show the styles on it. If you use Wallpaper Engine, it also reads the settings file of that program while the LucidIsland settings are open, to find out which wallpaper is on.
+- To show the tray icons that programs do not send again, it reads the list of tray icons that Windows keeps for your user.
+- It writes only to `%APPDATA%\LucidIsland`, to one shortcut in your Start menu and, if you turn on **Start with Windows**, to one value in the `Run` key of your own user in the registry. If you delete the shortcut, it does not come back. During an update it also replaces its own `.exe`, using two temporary files next to it.
 
 ## How updates are checked
 

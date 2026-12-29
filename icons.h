@@ -31,6 +31,9 @@ inline Pix fromBitmap(HBITMAP b) {
     HDC dc = GetDC(0); GetDIBits(dc, b, 0, p.h, p.px.data(), &bi, DIB_RGB_COLORS); ReleaseDC(0, dc);
     premul(p); return p;
 }
+inline Pix fromPng(const vector<BYTE>& b) {
+    Pix p; IStream* f = b.empty() ? nullptr : SHCreateMemStream(b.data(), (UINT)b.size()); if (!f) return p; { Gdiplus::Bitmap m(f); UINT w = m.GetWidth(), h = m.GetHeight(); if (m.GetLastStatus() == Gdiplus::Ok && w && h && w <= 512 && h <= 512) { p.w = w; p.h = h; p.px.resize((size_t)w * h); Gdiplus::BitmapData d; d.Width = w; d.Height = h; d.Stride = w * 4; d.PixelFormat = PixelFormat32bppPARGB; d.Scan0 = p.px.data(); d.Reserved = 0; Gdiplus::Rect r(0, 0, w, h); if (m.LockBits(&r, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeUserInputBuf, PixelFormat32bppPARGB, &d) == Gdiplus::Ok) m.UnlockBits(&d); else p = Pix(); } } f->Release(); return p;
+}
 inline Pix fromIcon(HICON ic, int want = 0) {
     Pix p; ICONINFO ii{}; if (!ic || !GetIconInfo(ic, &ii)) return p;
     BITMAP m{}; GetObject(ii.hbmColor ? ii.hbmColor : ii.hbmMask, sizeof m, &m);
@@ -91,7 +94,7 @@ inline void text(Gdiplus::Graphics& g, const wstring& t, float px, bool semi, Gd
     sf.SetAlignment((Gdiplus::StringAlignment)align); sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     Gdiplus::SolidBrush b(Canvas::wh(a)); g.DrawString(t.c_str(), -1, &f, box, &sf, &b);
 }
-enum Glyph { G_HEAD, G_MOUSE, G_KEY, G_PAD, G_PHONE, G_SPEAKER, G_WATCH, G_DEVICE, G_GRID, G_SUN, G_CHEVRON, G_WIFI, G_ETH, G_NONET, G_VOL, G_BAT, G_DOWN };
+enum Glyph { G_HEAD, G_MOUSE, G_KEY, G_PAD, G_PHONE, G_SPEAKER, G_WATCH, G_DEVICE, G_GRID, G_SUN, G_CHEVRON, G_WIFI, G_ETH, G_NONET, G_VOL, G_BAT, G_DOWN, G_PREV, G_PLAY, G_PAUSE, G_NEXT, G_NOTE, G_SCREEN };
 // lado = 24 unidades; v e w = nivel/estado
 inline Sprite glyph1(Glyph id, float dip, float scale, float v, int st) {
     using namespace Gdiplus;
@@ -108,6 +111,10 @@ inline Sprite glyph1(Glyph id, float dip, float scale, float v, int st) {
     case G_SPEAKER: { GraphicsPath p; roundPath(p, 5.4f, 2.8f, 13.2f, 18.4f, 3); g.DrawPath(pen(2, 1).get(), &p); g.DrawEllipse(pen(1.9f, 1).get(), 8.6f, 10.6f, 6.8f, 6.8f); g.FillEllipse(&w, 10.8f, 5.4f, 2.4f, 2.4f); } break;
     case G_WATCH: { GraphicsPath p; roundPath(p, 6, 6, 12, 12, 3.6f); g.DrawPath(pen(2, 1).get(), &p); g.DrawLine(pen(2.6f, 1).get(), 9.4f, 2.7f, 14.6f, 2.7f); g.DrawLine(pen(2.6f, 1).get(), 9.4f, 21.3f, 14.6f, 21.3f); g.DrawLine(pen(1.7f, 1).get(), 12.f, 9.4f, 12.f, 12.3f); g.DrawLine(pen(1.7f, 1).get(), 12.f, 12.3f, 14.f, 13.2f); } break;
     case G_DOWN: { PointF z[] = { { 6.8f, 11.2f }, { 12.f, 16.4f }, { 17.2f, 11.2f } }; g.DrawLine(pen(2.3f, 1).get(), 12.f, 4.f, 12.f, 15.8f); g.DrawLines(pen(2.3f, 1).get(), z, 3); g.DrawLine(pen(2.3f, 1).get(), 6.f, 20.4f, 18.f, 20.4f); } break;
+    case G_PLAY: { PointF z[] = { { 7.6f, 5.2f }, { 18.6f, 12.f }, { 7.6f, 18.8f } }; GraphicsPath p; p.AddPolygon(z, 3); g.FillPath(&w, &p); g.DrawPath(pen(2.4f, 1).get(), &p); } break;
+    case G_PAUSE: g.DrawLine(pen(3.8f, 1).get(), 8.2f, 6.2f, 8.2f, 17.8f); g.DrawLine(pen(3.8f, 1).get(), 15.8f, 6.2f, 15.8f, 17.8f); break;
+    case G_PREV: case G_NEXT: { bool n = id == G_NEXT; auto x = [&](float a) { return n ? a : 24 - a; }; PointF z[] = { { x(6.4f), 6.6f }, { x(14.8f), 12.f }, { x(6.4f), 17.4f } }; GraphicsPath p; p.AddPolygon(z, 3); g.FillPath(&w, &p); g.DrawPath(pen(2, 1).get(), &p); g.DrawLine(pen(2.4f, 1).get(), x(18.2f), 6.4f, x(18.2f), 17.6f); } break;
+    case G_NOTE: { GraphicsPath p; p.AddLine(9.2f, 17.6f, 9.2f, 5.8f); p.AddLine(9.2f, 5.8f, 18.6f, 3.9f); p.AddLine(18.6f, 3.9f, 18.6f, 15.8f); g.DrawPath(pen(2.1f, 1).get(), &p); g.FillEllipse(&w, 3.9f, 15.1f, 6.2f, 5.2f); g.FillEllipse(&w, 13.3f, 13.3f, 6.2f, 5.2f); } break;
     case G_DEVICE: g.FillEllipse(&w, 10.f, 10.f, 4.f, 4.f); g.DrawArc(pen(2, 1).get(), 6.f, 6.f, 12.f, 12.f, -50, 100); g.DrawArc(pen(2, 1).get(), 6.f, 6.f, 12.f, 12.f, 130, 100); g.DrawArc(pen(2, 1).get(), 2.f, 2.f, 20.f, 20.f, -46, 92); g.DrawArc(pen(2, 1).get(), 2.f, 2.f, 20.f, 20.f, 134, 92); break;
     case G_SUN: g.DrawEllipse(pen(2.1f, 1).get(), 7.6f, 7.6f, 8.8f, 8.8f); for (int i = 0; i < 8; i++) { float a = i * .7853982f, c1 = std::cos(a), s1 = std::sin(a); g.DrawLine(pen(2.1f, 1).get(), 12 + 7.6f * c1, 12 + 7.6f * s1, 12 + 9.8f * c1, 12 + 9.8f * s1); } break;
     case G_CHEVRON: { PointF p[] = { { 5.5f, 15.2f }, { 12, 8.8f }, { 18.5f, 15.2f } }; g.DrawLines(pen(2.5f, 1).get(), p, 3); } break;
@@ -116,7 +123,14 @@ inline Sprite glyph1(Glyph id, float dip, float scale, float v, int st) {
         const float R[] = { 6.4f, 10.9f, 15.4f };
         for (int i = 0; i < 3; i++) g.DrawArc(pen(2.35f, i < (int)v ? 1 : .32f).get(), 12 - R[i], 18.8f - R[i], 2 * R[i], 2 * R[i], 226, 88);
     } break;
-    case G_ETH: { GraphicsPath p; roundPath(p, 3, 3.5f, 18, 13, 3); g.DrawPath(pen(2.1f, 1).get(), &p); g.DrawLine(pen(2.1f, 1).get(), 12.f, 17.f, 12.f, 20.5f); g.DrawLine(pen(2.1f, 1).get(), 8.f, 20.7f, 16.f, 20.7f); } break;
+    case G_ETH: {                                                         // monitor com o plugue do cabo de rede no canto
+        GraphicsPath p, q; roundPath(p, 1.9f, 2.8f, 16.6f, 11.8f, 2.7f); g.DrawPath(pen(2.05f, 1).get(), &p); g.DrawLine(pen(2.05f, 1).get(), 8.4f, 15.f, 8.4f, 19.f); g.DrawLine(pen(2.05f, 1).get(), 5.f, 19.2f, 10.2f, 19.2f);
+        roundPath(q, 13.4f, 10.9f, 9.2f, 8.5f, 1.7f); Pen cp(Color(0, 0, 0, 0), 3.2f), nt(Color(0, 0, 0, 0), 1.1f); cp.SetLineJoin(LineJoinRound);
+        g.SetCompositingMode(CompositingModeSourceCopy); g.DrawPath(&cp, &q); g.SetCompositingMode(CompositingModeSourceOver); g.FillPath(&w, &q);
+        g.SetCompositingMode(CompositingModeSourceCopy); for (float x : { 15.75f, 18.f, 20.25f }) g.DrawLine(&nt, x, 10.6f, x, 13.9f);
+        g.SetCompositingMode(CompositingModeSourceOver); g.DrawLine(pen(2.3f, 1).get(), 18.f, 19.4f, 18.f, 22.3f);
+    } break;
+    case G_SCREEN: { GraphicsPath p; roundPath(p, 3, 3.5f, 18, 13, 3); g.DrawPath(pen(2.1f, 1).get(), &p); g.DrawLine(pen(2.1f, 1).get(), 12.f, 17.f, 12.f, 20.5f); g.DrawLine(pen(2.1f, 1).get(), 8.f, 20.7f, 16.f, 20.7f); } break;
     case G_NONET: g.DrawEllipse(pen(2.1f, 1).get(), 3.5f, 3.5f, 17.f, 17.f); g.DrawLine(pen(2.1f, 1).get(), 6.4f, 6.4f, 17.6f, 17.6f); break;
     case G_VOL: {
         GraphicsPath p; PointF q[] = { { 2.6f, 9.4f }, { 6.2f, 9.4f }, { 11, 5.2f }, { 11, 18.8f }, { 6.2f, 14.6f }, { 2.6f, 14.6f } }; p.AddPolygon(q, 6);
